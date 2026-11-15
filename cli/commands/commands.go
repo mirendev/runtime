@@ -40,6 +40,7 @@ func RegisterAll(d *mflags.Dispatcher) {
 		WithExample(mflags.Example{Name: "JSON output", Body: "miren cloud whoami --json"}),
 	)
 	d.Dispatch("cloud whoami", whoami)
+	registerCloudAPICommands(d)
 	d.Dispatch("whoami", whoami.Alias("whoami", WithGroup(GroupClient)))
 	d.Dispatch("detective", Infer("detective", "Debug with Workbench and read-only local source tools", Detective,
 		WithGroup(GroupClient),

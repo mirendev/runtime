@@ -216,3 +216,74 @@ func (c *Client) request(ctx context.Context, timeout time.Duration, method, end
 
 	return resp, nil
 }
+
+// doTimeout bounds a generic call made on a person's behalf.
+const doTimeout = 60 * time.Second
+
+// Do sends one authenticated request and returns the status and body
+// whatever the status is: callers read cloud's problem details themselves.
+// path is absolute on the cloud (/api/v2/...).
+func (c *Client) Do(ctx context.Context, method, path string, query url.Values, contentType string, body []byte) (int, []byte, error) {
+	endpoint := strings.TrimSuffix(c.baseURL, "/") + path
+	if len(query) > 0 {
+		endpoint += "?" + query.Encode()
+	}
+	token, err := c.token(ctx)
+	if err != nil {
+		return 0, nil, fmt.Errorf("failed to authenticate: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(ctx, doTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("User-Agent", "miren/"+version.Version)
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		if contentType == "" {
+			contentType = "application/json"
+		}
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+	return resp.StatusCode, data, err
+}
+
+// FetchSpec fetches the cloud's /api/v2 spec. With etag set, an unchanged
+// spec comes back as notModified and no body. The spec describes the API,
+// not the caller, so this needs no token.
+func FetchSpec(ctx context.Context, baseURL, etag string) (spec []byte, newETag string, notModified bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, onlineTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(baseURL, "/")+"/api/v2/spec", nil)
+	if err != nil {
+		return nil, "", false, err
+	}
+	req.Header.Set("User-Agent", "miren/"+version.Version)
+	if etag != "" {
+		req.Header.Set("If-None-Match", etag)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, "", false, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusNotModified:
+		return nil, etag, true, nil
+	case http.StatusOK:
+		data, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		return data, resp.Header.Get("ETag"), false, err
+	case http.StatusNotFound:
+		return nil, "", false, fmt.Errorf("%s doesn't serve /api/v2 yet", baseURL)
+	default:
+		return nil, "", false, fmt.Errorf("fetch %s/api/v2/spec: status %d", baseURL, resp.StatusCode)
+	}
+}
