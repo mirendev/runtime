@@ -260,9 +260,12 @@ func (s *ElixirStack) GenerateLLB(ctx context.Context, dir string, opts BuildOpt
 	// Application.compile_env value that differs between the two makes the
 	// release refuse to boot. Sorted, because env order is part of every later
 	// step's cache key and map order would change it on each build.
+	// Sensitive ones go on each mix step below as secrets instead, for the
+	// same reason and without baking them into a layer.
 	for _, k := range slices.Sorted(maps.Keys(opts.EnvVars)) {
 		builder = builder.AddEnv(k, opts.EnvVars[k])
 	}
+	userSecrets := envSecrets(opts)
 
 	builder = builder.Run(
 		llb.Shlex("sh -c 'mix local.hex --force && mix local.rebar --force'"),
@@ -278,6 +281,7 @@ func (s *ElixirStack) GenerateLLB(ctx context.Context, dir string, opts BuildOpt
 			llb.Shlex("sh -c 'mix deps.get --only prod && mix deps.compile'"),
 			h.CacheMount("/root/.hex/packages"),
 			h.rootDepAuth(),
+			userSecrets,
 			llb.WithCustomName("[phase] Fetching and compiling Mix dependencies"),
 		).Root()
 	}
@@ -291,6 +295,7 @@ func (s *ElixirStack) GenerateLLB(ctx context.Context, dir string, opts BuildOpt
 		h.CacheMount("/root/.hex/packages"),
 		// An umbrella fetches its deps here, having skipped the step above.
 		h.rootDepAuth(),
+		userSecrets,
 		llb.WithCustomName("[phase] Compiling Elixir application"),
 	).Root()
 
@@ -310,6 +315,7 @@ func (s *ElixirStack) GenerateLLB(ctx context.Context, dir string, opts BuildOpt
 	for _, dir := range s.assetDeployDirs {
 		builder = builder.Dir(filepath.Join("/app", dir)).Run(
 			llb.Shlex("mix assets.deploy"),
+			userSecrets,
 			llb.WithCustomName("[phase] Building assets in "+dir),
 		).Root().Dir("/app")
 	}
@@ -322,6 +328,7 @@ func (s *ElixirStack) GenerateLLB(ctx context.Context, dir string, opts BuildOpt
 	}
 	builder = builder.Run(
 		llb.Shlex(releaseCmd),
+		userSecrets,
 		llb.WithCustomName("[phase] Assembling Mix release"),
 	).Root()
 
