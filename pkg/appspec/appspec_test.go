@@ -544,3 +544,84 @@ func TestBuildOmitsTheAppLabelWhenUnknown(t *testing.T) {
 	_, ok := spec.LogAttribute.Get("miren.app")
 	assert.False(t, ok)
 }
+
+// A backend-sourced variable reaches the spec twice during the transition: as a
+// typed secret, which newer runners use, and as a sentinel in env, which is all
+// an older runner understands. Literals only ever go into env.
+func TestBuildWritesSecretsBothWays(t *testing.T) {
+	opts := baseOptions()
+	opts.Config.Variables = []core_v1alpha.ConfigSpecVariables{
+		{Key: "DB_PASSWORD", Value: "demo/db@x1A", Backend: "cluster"},
+		{Key: "MODE", Value: "production"},
+	}
+
+	spec, err := Build(nil, opts)
+	require.NoError(t, err)
+
+	co := spec.Container[0]
+	assert.True(t, co.SecretsTyped)
+	assert.Equal(t, []compute_v1alpha.SandboxSpecContainerSecret{
+		{Backend: "cluster", Ref: "demo/db@x1A", Env: "DB_PASSWORD"},
+	}, co.Secret)
+
+	env := envMap(t, spec)
+	assert.Equal(t, "miren+secret://cluster/demo/db@x1A", env["DB_PASSWORD"])
+	assert.Equal(t, "production", env["MODE"])
+}
+
+// The typed list follows the same precedence as env: a service's value replaces
+// the app's, and a task's literal replaces a secret outright rather than
+// leaving a typed entry behind to override it at container start.
+func TestBuildSecretsFollowEnvPrecedence(t *testing.T) {
+	opts := baseOptions()
+	opts.Config.Variables = []core_v1alpha.ConfigSpecVariables{
+		{Key: "DB_PASSWORD", Value: "demo/db@x1A", Backend: "cluster"},
+		{Key: "API_KEY", Value: "demo/api@x2B", Backend: "cluster"},
+		{Key: "TOKEN", Value: "plain"},
+	}
+	opts.Config.Services[0].Env = []core_v1alpha.ConfigSpecServicesEnv{
+		{Key: "DB_PASSWORD", Value: "demo/web-db@x3C", Backend: "cluster"},
+		{Key: "TOKEN", Value: "demo/token@x4D", Backend: "cluster"},
+	}
+
+	spec, err := Build(nil, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []compute_v1alpha.SandboxSpecContainerSecret{
+		{Backend: "cluster", Ref: "demo/api@x2B", Env: "API_KEY"},
+		{Backend: "cluster", Ref: "demo/web-db@x3C", Env: "DB_PASSWORD"},
+		{Backend: "cluster", Ref: "demo/token@x4D", Env: "TOKEN"},
+	}, spec.Container[0].Secret)
+
+	opts.Config.Tasks = []core_v1alpha.ConfigSpecTasks{{
+		Name: "migrate",
+		Env:  []core_v1alpha.ConfigSpecTasksEnv{{Key: "API_KEY", Value: "literal-override"}},
+	}}
+	opts.Task = "migrate"
+	opts.Service = ""
+
+	spec, err = Build(nil, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []compute_v1alpha.SandboxSpecContainerSecret{
+		{Backend: "cluster", Ref: "demo/db@x1A", Env: "DB_PASSWORD"},
+	}, spec.Container[0].Secret)
+	assert.Equal(t, "literal-override", envMap(t, spec)["API_KEY"])
+}
+
+// ExtraEnv is appended after config env so it wins, and a typed secret for the
+// same key would beat it on a runner that drops whatever a secret names. So
+// the secret has to go, leaving ExtraEnv to win on every runner.
+func TestBuildExtraEnvOverridesASecret(t *testing.T) {
+	opts := baseOptions()
+	opts.Config.Variables = []core_v1alpha.ConfigSpecVariables{
+		{Key: "API_KEY", Value: "demo/api@x2B", Backend: "cluster"},
+		{Key: "DB_PASSWORD", Value: "demo/db@x1A", Backend: "cluster"},
+	}
+	opts.ExtraEnv = []string{"API_KEY=injected"}
+
+	spec, err := Build(nil, opts)
+	require.NoError(t, err)
+	assert.Equal(t, []compute_v1alpha.SandboxSpecContainerSecret{
+		{Backend: "cluster", Ref: "demo/db@x1A", Env: "DB_PASSWORD"},
+	}, spec.Container[0].Secret)
+	assert.Equal(t, "injected", envMap(t, spec)["API_KEY"])
+}

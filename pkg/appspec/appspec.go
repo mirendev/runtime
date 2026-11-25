@@ -16,7 +16,9 @@ package appspec
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
+	"strings"
 
 	appclient "miren.dev/runtime/api/app"
 	"miren.dev/runtime/api/compute/compute_v1alpha"
@@ -286,10 +288,16 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 	// here would put the plaintext in etcd — the exact thing referencing a
 	// secret instead of inlining it is meant to avoid. The value is substituted
 	// in memory when the container is created.
-	envMap := make(map[string]string)
+	//
+	// The reference goes into the container's typed secret field. During the
+	// transition it is also written into env as a sentinel, because a runner
+	// from before the typed field only knows how to resolve that. SecretsTyped
+	// tells a newer runner that the typed field is authoritative and env is
+	// literal, so a value that merely looks like a sentinel is never resolved.
+	envMap := make(map[string]configEnv)
 	for _, x := range cfgSpec.Variables {
 		if !IsSystemEnvVar(x.Key) {
-			envMap[x.Key] = secret.EnvValue(x.Backend, x.Value)
+			envMap[x.Key] = configEnv{value: x.Value, backend: x.Backend}
 		}
 	}
 
@@ -298,7 +306,7 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 		if svc.Name == serviceName {
 			for _, x := range svc.Env {
 				if !IsSystemEnvVar(x.Key) {
-					envMap[x.Key] = secret.EnvValue(x.Backend, x.Value)
+					envMap[x.Key] = configEnv{value: x.Value, backend: x.Backend}
 				}
 			}
 			break
@@ -314,7 +322,7 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 			if t.Name == opts.Task {
 				for _, x := range t.Env {
 					if !IsSystemEnvVar(x.Key) {
-						envMap[x.Key] = secret.EnvValue(x.Backend, x.Value)
+						envMap[x.Key] = configEnv{value: x.Value, backend: x.Backend}
 					}
 				}
 				break
@@ -322,9 +330,30 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 		}
 	}
 
-	// Convert map to env var slice
-	for k, v := range envMap {
-		appCont.Env = append(appCont.Env, k+"="+v)
+	// ExtraEnv is appended after config env so it wins. A runner that reads
+	// typed secrets drops every env entry a secret names, so a config var that
+	// ExtraEnv overrides has to go here, or its secret would beat ExtraEnv on a
+	// new runner while losing to it on an old one.
+	for _, e := range opts.ExtraEnv {
+		if k, _, ok := strings.Cut(e, "="); ok {
+			delete(envMap, k)
+		}
+	}
+
+	// Convert map to env var slice, and backend-sourced entries to typed
+	// secrets. Sorted so the secret list is stable across builds of the same
+	// config; env order has never mattered to change detection.
+	appCont.SecretsTyped = true
+	for _, k := range slices.Sorted(maps.Keys(envMap)) {
+		v := envMap[k]
+		appCont.Env = append(appCont.Env, k+"="+secret.EnvValue(v.backend, v.value))
+		if v.backend != "" {
+			appCont.Secret = append(appCont.Secret, compute_v1alpha.SandboxSpecContainerSecret{
+				Backend: v.backend,
+				Ref:     v.value,
+				Env:     k,
+			})
+		}
 	}
 
 	appCont.Env = append(appCont.Env, opts.ExtraEnv...)
@@ -440,6 +469,13 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 	sbSpec.Container = []compute_v1alpha.SandboxSpecContainer{appCont}
 
 	return sbSpec, nil
+}
+
+// configEnv is one config variable on its way into a spec: a literal value, or
+// a reference into backend when backend is set.
+type configEnv struct {
+	value   string
+	backend string
 }
 
 // IsSystemEnvVar reports whether a key is managed by the platform and must not
