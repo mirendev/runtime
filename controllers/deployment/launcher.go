@@ -34,6 +34,7 @@ import (
 	"miren.dev/runtime/pkg/entity/types"
 	ephemeralx "miren.dev/runtime/pkg/ephemeral"
 	"miren.dev/runtime/pkg/idgen"
+	"miren.dev/runtime/pkg/secret"
 )
 
 var launcherTracer = otel.Tracer("miren.dev/runtime/deployment/launcher")
@@ -937,6 +938,16 @@ func specsMatch(spec1, spec2 *compute_v1alpha.SandboxSpec) (string, bool) {
 			return fmt.Sprintf("container[%d] environment variables mismatch", i), false
 		}
 
+		// A secret's reference carries its version, so a rotated secret differs
+		// here exactly when the value the container would receive differs.
+		if !secretsEqual(effectiveSecrets(c1), effectiveSecrets(c2)) {
+			return fmt.Sprintf("container[%d] secrets mismatch", i), false
+		}
+		// SecretsTyped is deliberately not compared. Once a legacy spec's
+		// sentinels are read as the secrets they name, the marker changes
+		// nothing about what the runner hands the container, and comparing it
+		// would roll every app's pool once after an upgrade for no reason.
+
 		// Compare ports
 		if !portsEqual(c1.Port, c2.Port) {
 			return fmt.Sprintf("container[%d] ports mismatch", i), false
@@ -1048,6 +1059,48 @@ func envVarsEqual(env1, env2 []string) bool {
 		}
 	}
 
+	return true
+}
+
+// effectiveSecrets returns the secrets a runner will resolve for a container.
+// A spec written before the typed field carries them only as sentinels in env,
+// and a runner resolves those sentinels for it, so they are read back here as
+// the secrets they name. Without that, every pool created before the upgrade
+// would stop matching the spec rebuilt for it, and the launcher would replace
+// the sandboxes of every app with a secret within a minute of the upgrade
+// rather than on its next change.
+func effectiveSecrets(c *compute_v1alpha.SandboxSpecContainer) []compute_v1alpha.SandboxSpecContainerSecret {
+	if c.SecretsTyped || len(c.Secret) > 0 {
+		return c.Secret
+	}
+	var out []compute_v1alpha.SandboxSpecContainerSecret
+	for _, entry := range c.Env {
+		key, value, found := strings.Cut(entry, "=")
+		if !found {
+			continue
+		}
+		if backend, ref, ok := secret.ParseSentinel(value); ok {
+			out = append(out, compute_v1alpha.SandboxSpecContainerSecret{Backend: backend, Ref: ref, Env: key})
+		}
+	}
+	return out
+}
+
+// secretsEqual compares typed secrets without regard to order.
+func secretsEqual(s1, s2 []compute_v1alpha.SandboxSpecContainerSecret) bool {
+	if len(s1) != len(s2) {
+		return false
+	}
+	seen := make(map[compute_v1alpha.SandboxSpecContainerSecret]int, len(s1))
+	for _, s := range s1 {
+		seen[s]++
+	}
+	for _, s := range s2 {
+		if seen[s] == 0 {
+			return false
+		}
+		seen[s]--
+	}
 	return true
 }
 
