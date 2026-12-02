@@ -229,6 +229,9 @@ func TestWafMiddlewareStreamsChunkedResponse(t *testing.T) {
 	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusNotFound)
+		// Send the status before any body, so the proxy's immediate flush lands
+		// after its WriteHeader and before its first Write.
+		http.NewResponseController(w).Flush()
 		time.Sleep(50 * time.Millisecond)
 		io.WriteString(w, "first\n")
 		http.NewResponseController(w).Flush()
