@@ -221,6 +221,49 @@ func TestWafMiddlewareAllowsWebSocketUpgrade(t *testing.T) {
 	assert.Equal(t, "echo:ping\n", reply)
 }
 
+// TestWafMiddlewareStreamsChunkedResponse checks that a streamed response behind
+// the WAF keeps the backend's status and that flushes reach the client while the
+// backend is still writing.
+func TestWafMiddlewareStreamsChunkedResponse(t *testing.T) {
+	release := make(chan struct{})
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusNotFound)
+		time.Sleep(50 * time.Millisecond)
+		io.WriteString(w, "first\n")
+		http.NewResponseController(w).Flush()
+		<-release
+		io.WriteString(w, "second\n")
+	}))
+	defer backend.Close()
+	defer close(release)
+
+	s := newTestWAFServer()
+	route := newTestRoute("waf-l1", 1, s)
+	proxy := &httputil.ReverseProxy{
+		Director: func(out *http.Request) {
+			out.URL.Scheme = "http"
+			out.URL.Host = backend.Listener.Addr().String()
+		},
+	}
+	handler := s.wafMiddleware(route, proxy.ServeHTTP)
+
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler(&responseWriter{ResponseWriter: w, statusCode: http.StatusOK}, r)
+	}))
+	defer front.Close()
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Get(front.URL + "/events")
+	require.NoError(t, err)
+	defer resp.Body.Close()
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+
+	line, err := bufio.NewReader(resp.Body).ReadString('\n')
+	require.NoError(t, err, "first chunk should arrive before the backend finishes")
+	assert.Equal(t, "first\n", line)
+}
+
 func TestWafEngineInitialized(t *testing.T) {
 	s := newTestWAFServer()
 	require.NotNil(t, s.wafEngine)
