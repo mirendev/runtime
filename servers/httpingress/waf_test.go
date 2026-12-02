@@ -1,7 +1,10 @@
 package httpingress
 
 import (
+	"bufio"
+	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -11,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"miren.dev/runtime/api/ingress/ingress_v1alpha"
 	"miren.dev/runtime/pkg/entity"
+	"miren.dev/runtime/pkg/httputil"
 	"miren.dev/runtime/pkg/waf"
 )
 
@@ -156,6 +160,65 @@ func TestWafMiddlewareZeroLevelProfile(t *testing.T) {
 
 	handler.ServeHTTP(rec, req)
 	assert.True(t, called, "zero-level profile should fail open")
+}
+
+// TestWafMiddlewareAllowsWebSocketUpgrade drives an upgrade through the same
+// writer chain ServeHTTP builds: the ingress responseWriter, then the WAF, then
+// the reverse proxy, which must hijack the client connection to tunnel it.
+func TestWafMiddlewareAllowsWebSocketUpgrade(t *testing.T) {
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, brw, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Errorf("backend hijack: %v", err)
+			return
+		}
+		defer conn.Close()
+		brw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+		brw.Flush()
+		line, _ := brw.ReadString('\n')
+		brw.WriteString("echo:" + line)
+		brw.Flush()
+	}))
+	defer backend.Close()
+
+	s := newTestWAFServer()
+	route := newTestRoute("waf-l1", 1, s)
+	proxy := &httputil.ReverseProxy{
+		Director: func(out *http.Request) {
+			out.URL.Scheme = "http"
+			out.URL.Host = backend.Listener.Addr().String()
+		},
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			t.Errorf("proxy error: %v", err)
+			w.WriteHeader(http.StatusBadGateway)
+		},
+	}
+	handler := s.wafMiddleware(route, proxy.ServeHTTP)
+
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler(&responseWriter{ResponseWriter: w, statusCode: http.StatusOK}, r)
+	}))
+	defer front.Close()
+
+	conn, err := net.Dial("tcp", front.Listener.Addr().String())
+	require.NoError(t, err)
+	defer conn.Close()
+	require.NoError(t, conn.SetDeadline(time.Now().Add(10*time.Second)))
+
+	_, err = io.WriteString(conn, "GET /ws HTTP/1.1\r\nHost: example.com\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"+
+		"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n")
+	require.NoError(t, err)
+
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+
+	_, err = io.WriteString(conn, "ping\n")
+	require.NoError(t, err)
+	reply, err := br.ReadString('\n')
+	require.NoError(t, err)
+	assert.Equal(t, "echo:ping\n", reply)
 }
 
 func TestWafEngineInitialized(t *testing.T) {

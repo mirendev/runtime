@@ -1,6 +1,7 @@
 package httpingress
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -1497,6 +1498,18 @@ func (rw *responseWriter) Write(b []byte) (int, error) {
 // Unwrap returns the underlying ResponseWriter for middleware compatibility
 func (rw *responseWriter) Unwrap() http.ResponseWriter {
 	return rw.ResponseWriter
+}
+
+// Hijack and Flush are implemented directly, not only reachable through
+// Unwrap, because middleware such as the WAF (Coraza) type-asserts
+// http.Hijacker and http.Flusher on the writer it receives. Without them,
+// websocket upgrades and streamed responses fail behind a WAF-enabled route.
+func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	return http.NewResponseController(rw.ResponseWriter).Hijack()
+}
+
+func (rw *responseWriter) Flush() {
+	_ = http.NewResponseController(rw.ResponseWriter).Flush()
 }
 
 // logSandboxDiedEarly records a lease that failed because the app's sandbox
