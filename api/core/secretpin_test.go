@@ -35,7 +35,7 @@ func (r *stubResolver) ResolveRef(ctx context.Context, backend, ref string) (sec
 	return secret.SecretValue{Ref: secret.FormatRef(path, version), Bytes: []byte("value")}, nil
 }
 
-func TestSecretReferencesFindsSharedAndPerServiceVariables(t *testing.T) {
+func TestSecretReferencesFindsSharedPerServiceAndPerTaskVariables(t *testing.T) {
 	spec := &core_v1alpha.ConfigSpec{
 		Variables: []core_v1alpha.ConfigSpecVariables{
 			{Key: "PLAIN", Value: "10"},
@@ -50,19 +50,28 @@ func TestSecretReferencesFindsSharedAndPerServiceVariables(t *testing.T) {
 				},
 			},
 		},
+		Tasks: []core_v1alpha.ConfigSpecTasks{{
+			Name: "migrate",
+			Env: []core_v1alpha.ConfigSpecTasksEnv{
+				{Key: "BATCH", Value: "50"},
+				{Key: "DB_ADMIN", Value: "db/admin", Backend: "cluster"},
+			},
+		}},
 	}
 
 	refs := SecretReferences(spec)
-	require.Len(t, refs, 2)
+	require.Len(t, refs, 3)
 
 	assert.Equal(t, secret.Reference{Backend: "cluster", Ref: "payments/stripe-key", Key: "STRIPE_API_KEY"}, refs[0])
 	assert.Equal(t, secret.Reference{Backend: "prod-vault", Ref: "auth/signing", Key: "SIGNING_KEY", Service: "worker"}, refs[1])
+	assert.Equal(t, secret.Reference{Backend: "cluster", Ref: "db/admin", Key: "DB_ADMIN", Task: "migrate"}, refs[2])
 }
 
 func TestPinSecretsRewritesReferencesInPlace(t *testing.T) {
 	r := &stubResolver{current: map[string]string{
 		"payments/stripe-key": "x1A",
 		"auth/signing":        "42",
+		"db/admin":            "7",
 	}}
 
 	spec := &core_v1alpha.ConfigSpec{
@@ -77,12 +86,21 @@ func TestPinSecretsRewritesReferencesInPlace(t *testing.T) {
 				{Key: "SIGNING_KEY", Value: "auth/signing", Backend: "prod-vault"},
 			},
 		}},
+		Tasks: []core_v1alpha.ConfigSpecTasks{{
+			Name: "migrate",
+			Env: []core_v1alpha.ConfigSpecTasksEnv{
+				{Key: "BATCH", Value: "50"},
+				{Key: "DB_ADMIN", Value: "db/admin", Backend: "cluster"},
+			},
+		}},
 	}
 
 	require.NoError(t, PinSecrets(context.Background(), r, spec, ""))
 
 	assert.Equal(t, "payments/stripe-key@x1A", spec.Variables[1].Value)
 	assert.Equal(t, "auth/signing@42", spec.Services[0].Env[1].Value)
+	assert.Equal(t, "db/admin@7", spec.Tasks[0].Env[1].Value)
+	assert.Equal(t, "50", spec.Tasks[0].Env[0].Value)
 
 	// Inline literals are left exactly as they were.
 	assert.Equal(t, "10", spec.Variables[0].Value)
@@ -211,8 +229,8 @@ func TestPinSecretsRejectsALiteralPosingAsAReferenceInAService(t *testing.T) {
 	assert.Contains(t, err.Error(), "worker")
 }
 
-// Task env has no backend field, so any value there with the scheme is a
-// literal posing as a reference.
+// A task var with no backend whose value carries the scheme is a literal posing
+// as a reference, the same as a service's.
 func TestPinSecretsRejectsALiteralPosingAsAReferenceInATask(t *testing.T) {
 	spec := &core_v1alpha.ConfigSpec{
 		Tasks: []core_v1alpha.ConfigSpecTasks{{

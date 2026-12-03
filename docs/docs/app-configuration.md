@@ -214,14 +214,14 @@ description = "Third-party API key for payment processing"
 | `backend` | string | Secret backend to source the value from, instead of `value` — see [Secrets](./secrets.md) |
 | `ref` | string | Reference to the secret within that backend |
 | `required` | bool | If `true`, deploy will fail when this variable has no value |
-| `sensitive` | bool | If `true`, the value is masked in CLI output and logs |
+| `sensitive` | bool | If `true`, the value is stored as a [secret](./secrets.md#sensitive-env-vars-are-stored-as-secrets) and masked in CLI output |
 | `description` | string | Human-readable explanation of what this variable is for |
 
-The `required` flag is useful for variables whose values differ per environment—declare them in `app.toml` with an empty value and `required = true`, then set the actual value with `miren env set` before deploying. The `sensitive` flag ensures secrets aren't accidentally exposed in terminal output.
+The `required` flag is useful for variables whose values differ per environment—declare them in `app.toml` with an empty value and `required = true`, then set the actual value with `miren env set` before deploying. The `sensitive` flag stores the value as a secret that belongs to the app, so it never sits in the app's config or reaches a build as a build argument.
 
 #### Referencing a Secret
 
-For a real credential, `sensitive` is not enough: it masks display but the value still sits in your config. Use `backend` and `ref` to point at a [secret](./secrets.md) instead, so `app.toml` holds only a pointer and stays safe to commit:
+A `sensitive` variable's value still has to come from somewhere, and putting it in `value` would commit it with `app.toml`. To keep the credential out of the file, either leave `value` empty and set it with `miren env set -s`, or use `backend` and `ref` to point at a [secret](./secrets.md) you manage yourself, so `app.toml` holds only a pointer and stays safe to commit:
 
 ```toml
 [[env]]

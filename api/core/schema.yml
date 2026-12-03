@@ -966,6 +966,9 @@ components:
             origin:
               type: string
               doc: The provenance of the variable (user, file, generated, detected)
+            backend:
+              type: string
+              doc: Where the value comes from. Empty means value holds an inline literal; any other name refers to a registered secret backend instance (e.g. cluster) and value holds a backend-relative reference, optionally pinned with @version.
             required:
               type: bool
               doc: Whether this variable must have a non-empty value for deploy to succeed

@@ -231,6 +231,7 @@ func (s *NodeStack) GenerateLLB(ctx context.Context, dir string, opts BuildOptio
 		}
 		state = build.Run(
 			llb.Shlex(buildCmd),
+			envSecrets(opts),
 			llb.WithCustomName("[phase] Building Next.js application"),
 		).Root()
 

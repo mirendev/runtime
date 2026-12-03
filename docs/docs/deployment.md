@@ -296,7 +296,7 @@ Set environment variables at deploy time with `-e` and `-s`. They're applied to 
 # Regular variables
 miren deploy -e RELEASE_SHA=abc123 -e LOG_LEVEL=debug
 
-# Sensitive variables (masked in output)
+# Sensitive variables (stored as secrets, masked in output)
 miren deploy -s DATABASE_URL=postgres://user:pass@host/db
 
 # Read value from a file

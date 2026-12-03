@@ -20,6 +20,10 @@ type Reference struct {
 	// Service scopes the variable to one service, or is empty for a variable
 	// shared by all of them.
 	Service string
+
+	// Task scopes the variable to one task instead. At most one of Service and
+	// Task is set.
+	Task string
 }
 
 // String renders a reference the way it is written and displayed.
@@ -30,10 +34,13 @@ func (r Reference) String() string {
 // describe names where a reference lives, so a failure says which variable
 // could not be resolved rather than only which secret.
 func (r Reference) describe() string {
-	if r.Service == "" {
-		return fmt.Sprintf("variable %s (%s)", r.Key, r)
+	switch {
+	case r.Service != "":
+		return fmt.Sprintf("variable %s of service %s (%s)", r.Key, r.Service, r)
+	case r.Task != "":
+		return fmt.Sprintf("variable %s of task %s (%s)", r.Key, r.Task, r)
 	}
-	return fmt.Sprintf("variable %s of service %s (%s)", r.Key, r.Service, r)
+	return fmt.Sprintf("variable %s (%s)", r.Key, r)
 }
 
 // Pin resolves a set of references and returns the fully-qualified reference

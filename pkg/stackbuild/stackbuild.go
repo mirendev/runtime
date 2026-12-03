@@ -47,6 +47,12 @@ type BuildOptions struct {
 	// states only and do not persist to the final image config.
 	EnvVars map[string]string
 
+	// EnvSecrets are the app's sensitive environment variables. They reach the
+	// same steps EnvVars do, but as secrets exposed in each step's environment,
+	// so a value is never written to a layer, an image config or a cache key.
+	// Each has Env set; the value comes through the solve's secrets session.
+	EnvSecrets []Secret
+
 	// Secrets are mounted on each stack's dependency install step, so an app can
 	// fetch private dependencies. Their values reach BuildKit through the solve's
 	// secrets session, keyed by ID, and never enter a layer or the cache key.
@@ -383,11 +389,22 @@ func (s *MetaStack) applyOnBuild(cur llb.State, opts BuildOptions) llb.State {
 	for _, sh := range opts.OnBuild {
 		cur = cur.Dir("/app").Run(
 			llb.Args([]string{"/bin/sh", "-c", sh}),
+			envSecrets(opts),
 			llb.WithCustomName("[phase] Application onbuild: "+sh),
 		).Root()
 	}
 
 	return cur
+}
+
+// envSecrets exposes the app's sensitive variables in a step's environment,
+// on whichever steps would otherwise see them through EnvVars.
+func envSecrets(opts BuildOptions) llb.RunOption {
+	var ro runOptions
+	for _, sec := range opts.EnvSecrets {
+		ro = append(ro, llb.AddSecretWithDest(sec.ID, nil, llb.SecretAsEnvName(sec.Env)))
+	}
+	return ro
 }
 
 func (m *MetaStack) addAppUser(cur llb.State) llb.State {

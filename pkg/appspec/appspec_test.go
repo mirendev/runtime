@@ -12,6 +12,7 @@ import (
 	"miren.dev/runtime/api/core/core_v1alpha"
 	"miren.dev/runtime/pkg/entity"
 	"miren.dev/runtime/pkg/entity/types"
+	"miren.dev/runtime/pkg/secret"
 )
 
 func baseOptions() Options {
@@ -462,6 +463,25 @@ func TestBuildMergesTaskEnv(t *testing.T) {
 	assert.Equal(t, "task-wins", env["SHARED"], "task env overrides the app's globals")
 	assert.Equal(t, "kept", env["ONLY_GLOBAL"])
 	assert.NotContains(t, env, "NOT_MINE", "another task's env must not leak in")
+}
+
+// A sealed task var contributes a reference, like a service's, so the plaintext
+// never lands in the persisted sandbox spec.
+func TestBuildTaskEnvCarriesSecretReferences(t *testing.T) {
+	opts := baseOptions()
+	opts.Service = ""
+	opts.Task = "session"
+	opts.Config.Tasks = []core_v1alpha.ConfigSpecTasks{
+		{Name: "session", Env: []core_v1alpha.ConfigSpecTasksEnv{
+			{Key: "ANTHROPIC_API_KEY", Value: "demo/tasks/session/ANTHROPIC_API_KEY@s1", Backend: "cluster", Sensitive: true},
+		}},
+	}
+
+	spec, err := Build(nil, opts)
+	require.NoError(t, err)
+
+	assert.Equal(t, secret.EnvValue("cluster", "demo/tasks/session/ANTHROPIC_API_KEY@s1"),
+		envMap(t, spec)["ANTHROPIC_API_KEY"])
 }
 
 // System-managed vars are appended after everything else precisely so a task
