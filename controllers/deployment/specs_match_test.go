@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"miren.dev/runtime/api/compute/compute_v1alpha"
 	"miren.dev/runtime/pkg/entity/types"
+	"miren.dev/runtime/pkg/secret"
 )
 
 // structFingerprint recursively builds a string from a type's field names and
@@ -42,7 +43,7 @@ func structFingerprint(t reflect.Type) string {
 // fails, update specsMatch to handle the new field (or explicitly skip it),
 // then update the expected hash here.
 func TestSpecsMatchCoversAllFields(t *testing.T) {
-	assert.Equal(t, "bcaca8d21481f244", structFingerprint(reflect.TypeFor[compute_v1alpha.SandboxSpec]()),
+	assert.Equal(t, "51842883066c1e5c", structFingerprint(reflect.TypeFor[compute_v1alpha.SandboxSpec]()),
 		"SandboxSpec struct tree changed — update specsMatch and this hash")
 }
 
@@ -355,4 +356,71 @@ func TestSpecsMatchDetectsStdinAndTtyChanges(t *testing.T) {
 		assert.False(t, ok)
 		assert.Contains(t, reason, "tty")
 	})
+}
+
+// A typed secret carries its version in the reference, so a rotation must
+// replace the pool's sandboxes, while a mere reordering must not.
+func TestSpecsMatchComparesTypedSecrets(t *testing.T) {
+	withSecrets := func(secrets ...compute_v1alpha.SandboxSpecContainerSecret) *compute_v1alpha.SandboxSpec {
+		s := baseSpec()
+		s.Container[0].SecretsTyped = true
+		s.Container[0].Secret = secrets
+		return s
+	}
+	db := compute_v1alpha.SandboxSpecContainerSecret{Backend: "cluster", Ref: "shop/db@x1A", Env: "DB"}
+	dbRotated := compute_v1alpha.SandboxSpecContainerSecret{Backend: "cluster", Ref: "shop/db@x2B", Env: "DB"}
+	token := compute_v1alpha.SandboxSpecContainerSecret{Backend: "cluster", Ref: "shop/token@x3", Env: "TOKEN"}
+
+	_, ok := specsMatch(withSecrets(db, token), withSecrets(token, db))
+	assert.True(t, ok)
+
+	reason, ok := specsMatch(withSecrets(db), withSecrets(dbRotated))
+	assert.False(t, ok)
+	assert.Contains(t, reason, "secrets")
+
+	reason, ok = specsMatch(withSecrets(db), withSecrets(db, token))
+	assert.False(t, ok)
+	assert.Contains(t, reason, "secrets")
+}
+
+// The marker alone does not make a pool unusable: with equal env and secrets
+// the runner materializes the same environment either way.
+func TestSpecsMatchIgnoresSecretsTypedAlone(t *testing.T) {
+	a := baseSpec()
+	b := baseSpec()
+	b.Container[0].SecretsTyped = true
+
+	_, ok := specsMatch(a, b)
+	assert.True(t, ok)
+}
+
+// A pool created before the typed field carries its secrets only as sentinels
+// in env. The spec rebuilt for it after the upgrade names the same secrets in
+// the typed field, and must still match, or every app with a secret would roll
+// as soon as the coordinator is upgraded. A real change still rolls it.
+func TestSpecsMatchReadsLegacySentinelsAsSecrets(t *testing.T) {
+	db := compute_v1alpha.SandboxSpecContainerSecret{Backend: "cluster", Ref: "shop/db@x1A", Env: "DB"}
+	sentinel := "DB=" + secret.FormatSentinel(db.Backend, db.Ref)
+
+	legacy := baseSpec()
+	legacy.Container[0].Env = append(legacy.Container[0].Env, sentinel)
+
+	typed := baseSpec()
+	typed.Container[0].Env = append(typed.Container[0].Env, sentinel)
+	typed.Container[0].Secret = []compute_v1alpha.SandboxSpecContainerSecret{db}
+	typed.Container[0].SecretsTyped = true
+
+	reason, ok := specsMatch(legacy, typed)
+	assert.True(t, ok, reason)
+	_, ok = specsMatch(typed, legacy)
+	assert.True(t, ok)
+
+	rotated := baseSpec()
+	rotatedDB := compute_v1alpha.SandboxSpecContainerSecret{Backend: "cluster", Ref: "shop/db@x2B", Env: "DB"}
+	rotated.Container[0].Env = append(rotated.Container[0].Env, "DB="+secret.FormatSentinel(rotatedDB.Backend, rotatedDB.Ref))
+	rotated.Container[0].Secret = []compute_v1alpha.SandboxSpecContainerSecret{rotatedDB}
+	rotated.Container[0].SecretsTyped = true
+
+	_, ok = specsMatch(legacy, rotated)
+	assert.False(t, ok)
 }

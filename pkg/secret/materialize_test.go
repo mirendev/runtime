@@ -238,3 +238,116 @@ func TestMaterializeEnvTellsAnAppResolverTheApp(t *testing.T) {
 	assert.Equal(t, []string{"app/shop", "app/shop"}, r.apps)
 	assert.Equal(t, 1, lookups)
 }
+
+// A spec from a coordinator that knows the typed field carries each secret both
+// ways. The typed entry wins and the sentinel standing in for it is dropped, so
+// the variable appears once, with the resolved value.
+func TestMaterializeContainerEnvPrefersTypedSecrets(t *testing.T) {
+	r := &envResolver{values: map[string][]byte{"cluster/shop/db@x1A": []byte("shop-pw")}}
+
+	out, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+		Env: []string{
+			"DB=" + FormatSentinel(ClusterBackendName, "shop/db@x1A"),
+			"MODE=production",
+		},
+		Secrets: []EnvSecret{{Key: "DB", Backend: ClusterBackendName, Ref: "shop/db@x1A"}},
+		Typed:   true,
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"MODE=production", "DB=shop-pw"}, out)
+	assert.Equal(t, 1, r.calls)
+}
+
+// Once the spec says secrets are typed, env is literal: a value that looks like
+// a sentinel is handed to the app verbatim and never resolved. This is what
+// stops a literal from posing as a reference to someone else's secret.
+func TestMaterializeContainerEnvTypedNeverResolvesEnv(t *testing.T) {
+	sentinel := FormatSentinel(ClusterBackendName, "other/db@x2B")
+	r := &envResolver{values: map[string][]byte{"cluster/other/db@x2B": []byte("other-pw")}}
+
+	out, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+		Env:   []string{"SNEAKY=" + sentinel},
+		Typed: true,
+	}, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"SNEAKY=" + sentinel}, out)
+	assert.Zero(t, r.calls)
+}
+
+// Typed secrets get the same ownership enforcement as sentinels, and the app is
+// still looked up once.
+func TestMaterializeContainerEnvTypedEnforcesOwnership(t *testing.T) {
+	r := &appTellingResolver{envResolver: envResolver{
+		values: map[string][]byte{
+			"cluster/shop/db@x1A":  []byte("shop-pw"),
+			"cluster/other/db@x2B": []byte("other-pw"),
+		},
+		owners: map[string]string{
+			"cluster/shop/db":  "app/shop",
+			"cluster/other/db": "app/other",
+		},
+	}}
+	lookups := 0
+	shop := func(context.Context) (string, error) {
+		lookups++
+		return "app/shop", nil
+	}
+
+	out, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+		Secrets: []EnvSecret{
+			{Key: "DB", Backend: ClusterBackendName, Ref: "shop/db@x1A"},
+			{Key: "DB2", Backend: ClusterBackendName, Ref: "shop/db@x1A"},
+		},
+		Typed: true,
+	}, shop)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"DB=shop-pw", "DB2=shop-pw"}, out)
+	assert.Equal(t, []string{"app/shop", "app/shop"}, r.apps)
+	assert.Equal(t, 1, lookups)
+
+	_, err = MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+		Secrets: []EnvSecret{{Key: "DB", Backend: ClusterBackendName, Ref: "other/db@x2B"}},
+		Typed:   true,
+	}, shop)
+	require.ErrorIs(t, err, ErrOwnedByOtherApp)
+}
+
+func TestMaterializeContainerEnvTypedFailsClosed(t *testing.T) {
+	t.Run("no resolver available", func(t *testing.T) {
+		_, err := MaterializeContainerEnv(context.Background(), nil, ContainerEnv{
+			Secrets: []EnvSecret{{Key: "DB", Backend: ClusterBackendName, Ref: "shop/db@x1A"}},
+			Typed:   true,
+		}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "DB")
+	})
+
+	t.Run("secret not found", func(t *testing.T) {
+		r := &envResolver{values: map[string][]byte{}}
+		_, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+			Secrets: []EnvSecret{{Key: "DB", Backend: ClusterBackendName, Ref: "shop/db@x1A"}},
+			Typed:   true,
+		}, nil)
+		require.ErrorIs(t, err, ErrNotFound)
+	})
+
+	t.Run("no projection", func(t *testing.T) {
+		r := &envResolver{values: map[string][]byte{"cluster/shop/db@x1A": []byte("pw")}}
+		_, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+			Secrets: []EnvSecret{{Backend: ClusterBackendName, Ref: "shop/db@x1A"}},
+			Typed:   true,
+		}, nil)
+		require.Error(t, err)
+		assert.Zero(t, r.calls)
+	})
+
+	t.Run("empty reference", func(t *testing.T) {
+		r := &envResolver{values: map[string][]byte{}}
+		_, err := MaterializeContainerEnv(context.Background(), r, ContainerEnv{
+			Secrets: []EnvSecret{{Key: "DB", Backend: ClusterBackendName}},
+			Typed:   true,
+		}, nil)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "DB")
+	})
+}
