@@ -1,0 +1,357 @@
+{
+  "components": {
+    "schemas": {
+      "Cluster": {
+        "description": "A cluster registered with cloud.",
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "dns_hostname": {
+            "description": "The hostname cloud provisioned for the cluster",
+            "type": "string"
+          },
+          "id": {
+            "example": "cluster-cuq3m8g2bcds73a1k0og",
+            "minLength": 1,
+            "type": "string"
+          },
+          "last_seen_at": {
+            "description": "When cloud last heard from the cluster",
+            "format": "date-time",
+            "type": "string"
+          },
+          "miren_anywhere_mode": {
+            "description": "When cloud routes the cluster's apps through Miren Anywhere",
+            "enum": [
+              "default",
+              "never",
+              "auto",
+              "always"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "organization_id": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Labels for organizing clusters",
+            "type": "object"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "version": {
+            "description": "The runtime version the cluster last reported",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "organization_id",
+          "tags",
+          "miren_anywhere_mode",
+          "dns_hostname",
+          "version",
+          "created_at",
+          "updated_at"
+        ],
+        "type": "object"
+      },
+      "ClusterList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Cluster"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "ClusterPatch": {
+        "description": "The fields of a cluster an admin can change.",
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "miren_anywhere_mode": {
+            "description": "When cloud routes the cluster's apps through Miren Anywhere",
+            "enum": [
+              "default",
+              "never",
+              "auto",
+              "always"
+            ],
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 63,
+            "minLength": 3,
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "Problem": {
+        "description": "An RFC 9457 problem details object.",
+        "properties": {
+          "detail": {
+            "description": "What went wrong this time, for people",
+            "type": "string"
+          },
+          "status": {
+            "description": "The HTTP status code",
+            "type": "integer"
+          },
+          "title": {
+            "description": "A short summary of the type",
+            "type": "string"
+          },
+          "type": {
+            "description": "Identifies the kind of problem",
+            "enum": [
+              "tag:miren.dev,2026:problem:invalid",
+              "tag:miren.dev,2026:problem:unauthorized",
+              "tag:miren.dev,2026:problem:forbidden",
+              "tag:miren.dev,2026:problem:not_found",
+              "tag:miren.dev,2026:problem:conflict",
+              "tag:miren.dev,2026:problem:unavailable",
+              "tag:miren.dev,2026:problem:internal",
+              "tag:miren.dev,2026:problem:not_configured"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status"
+        ],
+        "type": "object"
+      }
+    }
+  },
+  "info": {
+    "title": "Miren Cloud API",
+    "version": "v2"
+  },
+  "openapi": "3.0.3",
+  "paths": {
+    "/clusters/{cluster-id}": {
+      "delete": {
+        "description": "Remove a cluster from its organization. Cloud revokes the cluster's credentials and removes its DNS records.",
+        "operationId": "cluster.delete",
+        "parameters": [
+          {
+            "description": "Cloud cluster ID (cluster-...). The CLI also accepts a cluster name.",
+            "in": "path",
+            "name": "cluster-id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No content"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error, as RFC 9457 problem details"
+          }
+        },
+        "summary": "Remove a cluster from its organization.",
+        "tags": [
+          "cluster"
+        ],
+        "x-miren-gate": {
+          "admin": true,
+          "scope": "cluster"
+        }
+      },
+      "get": {
+        "description": "Show a cluster.",
+        "operationId": "cluster.get",
+        "parameters": [
+          {
+            "description": "Cloud cluster ID (cluster-...). The CLI also accepts a cluster name.",
+            "in": "path",
+            "name": "cluster-id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cluster"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error, as RFC 9457 problem details"
+          }
+        },
+        "summary": "Show a cluster.",
+        "tags": [
+          "cluster"
+        ],
+        "x-miren-gate": {
+          "scope": "cluster"
+        }
+      },
+      "patch": {
+        "description": "Change a cluster's name, description or Miren Anywhere mode. Fields you leave out keep their values.",
+        "operationId": "cluster.update",
+        "parameters": [
+          {
+            "description": "Cloud cluster ID (cluster-...). The CLI also accepts a cluster name.",
+            "in": "path",
+            "name": "cluster-id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/merge-patch+json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClusterPatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Cluster"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error, as RFC 9457 problem details"
+          }
+        },
+        "summary": "Change a cluster's name, description or Miren Anywhere mode.",
+        "tags": [
+          "cluster"
+        ],
+        "x-miren-gate": {
+          "admin": true,
+          "scope": "cluster"
+        }
+      }
+    },
+    "/organizations/{org-id}/clusters": {
+      "get": {
+        "description": "List the organization's clusters.",
+        "operationId": "cluster.list",
+        "parameters": [
+          {
+            "description": "Organization ID (org-...). The CLI also accepts an organization name.",
+            "in": "path",
+            "name": "org-id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ClusterList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "default": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description": "Error, as RFC 9457 problem details"
+          }
+        },
+        "summary": "List the organization's clusters.",
+        "tags": [
+          "cluster"
+        ],
+        "x-miren-gate": {
+          "scope": "organization"
+        }
+      }
+    }
+  },
+  "servers": [
+    {
+      "url": "/api/v2"
+    }
+  ],
+  "tags": [
+    {
+      "description": "A cluster registered with an organization.",
+      "name": "cluster"
+    }
+  ],
+  "x-miren-conventions": 1
+}

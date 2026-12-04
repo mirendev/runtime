@@ -99,6 +99,9 @@
       "id": "command/cloud"
     },
     "items": [
+      "command/cloud-api",
+      "command/cloud-api-raw",
+      "command/cloud-api-refresh",
       "command/cloud-login",
       "command/cloud-logout",
       "command/cloud-whoami"
