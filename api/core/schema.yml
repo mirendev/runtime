@@ -694,6 +694,9 @@ kinds:
 
 components:
   config_spec:
+    startup_tier:
+      type: string
+      doc: Cold-start order from app.toml's startup_tier, "0" through "6". Empty means the default
     clone_addons:
       type: string
       many: true

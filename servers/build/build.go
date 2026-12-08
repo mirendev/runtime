@@ -798,6 +798,9 @@ func buildVersionConfig(inputs ConfigInputs) core_v1alpha.ConfigSpec {
 			}
 		}
 		spec.StaticDir = ac.StaticDirectory()
+		if ac.StartupTier != nil {
+			spec.StartupTier = strconv.Itoa(*ac.StartupTier)
+		}
 		if ac.Static != nil {
 			spec.StaticErrorPage = ac.Static.ErrorPage
 		}

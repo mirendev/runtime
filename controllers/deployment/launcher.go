@@ -514,6 +514,12 @@ func (l *Launcher) ensurePoolForService(ctx context.Context, app *core_v1alpha.A
 			needsUpdate = true
 		}
 
+		// The startup tier only orders cold starts, so update it in place
+		if poolWithEntity.Pool.StartupTier != spec.StartupTier {
+			poolWithEntity.Pool.StartupTier = spec.StartupTier
+			needsUpdate = true
+		}
+
 		// Add this version to referenced_by_versions if not already present
 		if !containsRef(poolWithEntity.Pool.ReferencedByVersions, ver.ID) {
 			poolWithEntity.Pool.ReferencedByVersions = append(poolWithEntity.Pool.ReferencedByVersions, ver.ID)
@@ -613,6 +619,7 @@ func (l *Launcher) ensurePoolForService(ctx context.Context, app *core_v1alpha.A
 		DesiredInstances:     desiredInstances,
 		ReferencedByVersions: []entity.Id{ver.ID},
 		Ephemeral:            ver.EphemeralLabel != "",
+		StartupTier:          spec.StartupTier,
 		SandboxLabels: types.LabelSet(
 			"app", appMD.Name,
 		),
@@ -1149,6 +1156,8 @@ func (l *Launcher) updatePool(ctx context.Context, poolWithEntity *PoolWithEntit
 	// Always replace ReferencedByVersions (even if empty) since we're explicitly setting them.
 	// Encode() won't emit attrs for an empty slice, but we still need to clear old refs.
 	replacingIDs[compute_v1alpha.SandboxPoolReferencedByVersionsId] = true
+	// Same for StartupTier, so removing it from app.toml clears it.
+	replacingIDs[compute_v1alpha.SandboxPoolStartupTierId] = true
 
 	// Add existing attrs except those we're replacing
 	for _, attr := range ent.Attrs() {
