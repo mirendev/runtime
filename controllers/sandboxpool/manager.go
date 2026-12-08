@@ -20,9 +20,14 @@ import (
 
 const (
 	// PendingSandboxTimeout is the maximum time a sandbox can stay in PENDING
-	// state before being marked STOPPED for cleanup. PENDING sandboxes count
-	// toward pool capacity, so stuck ones block new sandbox creation.
+	// after a runner begins creating it (BootStartedAt) before being marked
+	// STOPPED for cleanup. PENDING sandboxes count toward pool capacity, so
+	// stuck ones block new sandbox creation.
 	PendingSandboxTimeout = 5 * time.Minute
+
+	// QueuedSandboxTimeout bounds how long a PENDING sandbox may wait for a
+	// runner to begin creating it, catching sandboxes no runner will pick up.
+	QueuedSandboxTimeout = 30 * time.Minute
 )
 
 // Manager reconciles SandboxPool entities by ensuring the actual number of
@@ -833,10 +838,11 @@ func (m *Manager) cleanupEmptyPools(ctx context.Context) error {
 	return nil
 }
 
-// checkForStalePendingSandboxes finds sandboxes stuck in PENDING state longer
-// than PendingSandboxTimeout and marks them STOPPED. STOPPED triggers the
-// sandbox controller's cleanup path (container shutdown, IP release, etc.)
-// and removes them from pool capacity accounting.
+// checkForStalePendingSandboxes finds sandboxes stuck in PENDING and marks
+// them STOPPED: those a runner began creating more than PendingSandboxTimeout
+// ago, and those no runner has picked up within QueuedSandboxTimeout of being
+// created. STOPPED triggers the sandbox controller's cleanup path (container
+// shutdown, IP release, etc.) and removes them from pool capacity accounting.
 func (m *Manager) checkForStalePendingSandboxes(ctx context.Context) error {
 	resp, err := m.eac.List(ctx, entity.Ref(entity.EntityKind, compute_v1alpha.KindSandbox))
 	if err != nil {
@@ -844,7 +850,6 @@ func (m *Manager) checkForStalePendingSandboxes(ctx context.Context) error {
 	}
 
 	now := time.Now()
-	threshold := now.Add(-PendingSandboxTimeout)
 
 	for _, ent := range resp.Values() {
 		if err := ctx.Err(); err != nil {
@@ -858,14 +863,20 @@ func (m *Manager) checkForStalePendingSandboxes(ctx context.Context) error {
 			continue
 		}
 
-		createdAt := time.UnixMilli(ent.CreatedAt())
-		if createdAt.After(threshold) {
+		if !pendingTooLong(&sb, time.UnixMilli(ent.CreatedAt()), now) {
 			continue
 		}
 		m.retireStalePending(ctx, ent)
 	}
 
 	return nil
+}
+
+func pendingTooLong(sb *compute_v1alpha.Sandbox, createdAt, now time.Time) bool {
+	if !sb.BootStartedAt.IsZero() {
+		return now.Sub(sb.BootStartedAt) > PendingSandboxTimeout
+	}
+	return now.Sub(createdAt) > QueuedSandboxTimeout
 }
 
 func (m *Manager) retireStalePending(ctx context.Context, ent *entityserver_v1alpha.Entity) {
@@ -875,6 +886,7 @@ func (m *Manager) retireStalePending(ctx context.Context, ent *entityserver_v1al
 	m.log.Warn("marking stale PENDING sandbox as STOPPED",
 		"sandbox", sb.ID,
 		"created_at", createdAt,
+		"boot_started_at", sb.BootStartedAt,
 		"age", time.Since(createdAt))
 
 	if _, err := m.eac.Patch(ctx, entity.New(
