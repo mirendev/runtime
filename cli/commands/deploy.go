@@ -2129,7 +2129,7 @@ func displayEphemeralVersion(ctx *Context, versionDisplay string, s *deploySumma
 	}
 
 	if len(s.URLs) == 0 {
-		ctx.Printf("\nNo URL for this preview: %s has no route with a hostname, and previews are served at %s.<hostname>.\n", s.App, s.Ephemeral.Label)
+		ctx.Printf("\nNo URL for this preview: no route hostname was reported for %s, and previews are served at %s.<route-host>.\n", s.App, s.Ephemeral.Label)
 		suggestRoute(ctx, s.App)
 		ctx.Printf("Preview DNS setup: https://miren.md/pr-environments\n")
 	}
