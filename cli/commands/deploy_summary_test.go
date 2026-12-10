@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -75,16 +76,23 @@ func TestDeployURLs(t *testing.T) {
 			want:       nil,
 		},
 		{
-			name:           "ephemeral adds label subdomain alongside hostnames",
-			accessInfo:     fakeAccessInfo{hasHostnames: true, hostnames: []string{"x.example.com"}, clusterHostname: "cl.miren.systems"},
+			name:           "ephemeral uses only the route hostnames, not the cluster hostname",
+			accessInfo:     fakeAccessInfo{hasHostnames: true, hostnames: []string{"pr-1.x.example.com"}, clusterHostname: "cl.miren.systems"},
 			ephemeralLabel: "pr-1",
-			want:           []string{"https://x.example.com", "https://pr-1.cl.miren.systems"},
+			want:           []string{"https://pr-1.x.example.com"},
 		},
 		{
-			name:           "ephemeral without cluster hostname keeps only hostnames",
-			accessInfo:     fakeAccessInfo{hasHostnames: true, hostnames: []string{"x.example.com"}},
+			name:           "ephemeral without route hostnames yields nothing",
+			accessInfo:     fakeAccessInfo{clusterHostname: "cl.miren.systems"},
 			ephemeralLabel: "pr-1",
-			want:           []string{"https://x.example.com"},
+			want:           nil,
+		},
+		{
+			name:           "ephemeral on the default route app yields nothing",
+			accessInfo:     fakeAccessInfo{defaultRoute: true, clusterHostname: "cl.miren.systems"},
+			clusterConfig:  &clientconfig.ClusterConfig{Hostname: "cluster.example.com:8443"},
+			ephemeralLabel: "pr-1",
+			want:           nil,
 		},
 	}
 
@@ -95,6 +103,60 @@ func TestDeployURLs(t *testing.T) {
 			got := deployURLs(ctx, tt.accessInfo, tt.ephemeralLabel)
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("deployURLs() = %#v, want %#v", got, tt.want)
+			}
+		})
+	}
+}
+
+// deployActionURLLine is how mirendev/actions/deploy scrapes preview URLs from
+// CLIs without a deploy summary, so no other output line may match it.
+var deployActionURLLine = regexp.MustCompile(`(?m)^[[:space:]]*URL:[[:space:]]+(https?://.*)$`)
+
+func TestDisplayEphemeralVersion(t *testing.T) {
+	tests := []struct {
+		name string
+		urls []string
+	}{
+		{
+			name: "prints every route URL",
+			urls: []string{"https://pr-1.a.example.com", "https://pr-1.b.example.com"},
+		},
+		{
+			name: "explains a missing route instead of printing a URL",
+			urls: nil,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			ctx := summaryTestCtx()
+			ctx.Stdout = &out
+
+			s := &deploySummary{App: "myapp", URLs: tt.urls}
+			s.SetEphemeral("pr-1", "24h")
+			displayEphemeralVersion(ctx, "ver-abc", s)
+			got := out.String()
+
+			for _, want := range []string{"Ephemeral version ver-abc created.", "Label: pr-1", "TTL:   24h"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("output is missing %q:\n%s", want, got)
+				}
+			}
+
+			var scraped []string
+			for _, m := range deployActionURLLine.FindAllStringSubmatch(got, -1) {
+				scraped = append(scraped, m[1])
+			}
+			if !reflect.DeepEqual(scraped, tt.urls) {
+				t.Errorf("URL lines = %#v, want %#v:\n%s", scraped, tt.urls, got)
+			}
+
+			wantHint := len(tt.urls) == 0
+			for _, h := range []string{"No URL for this preview", "miren route set <hostname> myapp", "https://miren.md/pr-environments"} {
+				if shown := strings.Contains(got, h); shown != wantHint {
+					t.Errorf("hint %q shown = %t, want %t:\n%s", h, shown, wantHint, got)
+				}
 			}
 		})
 	}
@@ -156,7 +218,7 @@ func TestWriteDeploySummary(t *testing.T) {
 
 	t.Run("ephemeral deploy leaves deploy_id empty", func(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "summary.json")
-		writeDeploySummary(summaryTestCtx(), path, &deploySummary{AppVersion: "ver_eph", URLs: []string{"https://pr-1.cl.miren.systems"}})
+		writeDeploySummary(summaryTestCtx(), path, &deploySummary{AppVersion: "ver_eph", URLs: []string{"https://pr-1.x.example.com"}})
 
 		data, err := os.ReadFile(path)
 		if err != nil {

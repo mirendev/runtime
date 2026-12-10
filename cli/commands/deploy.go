@@ -495,20 +495,7 @@ func runDeploy(ctx *Context, opts deployOpts, summary *deployevents.Result, even
 
 			if ephemeralLabel != "" {
 				// Ephemeral deploy via --version: show ephemeral info, skip activation wait
-				ctx.Printf("Ephemeral version %s created.\n", versionDisplay)
-				ctx.Printf("  Label: %s\n", ephemeralLabel)
-				ctx.Printf("  TTL:   %s\n", ephemeralTTL)
-				if result.HasAccessInfo() && result.AccessInfo() != nil {
-					info := result.AccessInfo()
-					if info.HasHostnames() {
-						for _, h := range *info.Hostnames() {
-							ctx.Printf("  URL:   https://%s\n", h)
-						}
-					}
-					if info.HasClusterHostname() && info.ClusterHostname() != "" {
-						ctx.Printf("  URL:   https://%s.%s\n", ephemeralLabel, info.ClusterHostname())
-					}
-				}
+				displayEphemeralVersion(ctx, versionDisplay, summary)
 			} else {
 				ctx.Printf("Deploying version %s to %s\n", versionDisplay, ctx.ClusterName)
 
@@ -1485,22 +1472,8 @@ func runDeploy(ctx *Context, opts deployOpts, summary *deployevents.Result, even
 		// direct output (ephemeral skips the health phase that would own it).
 		quitBuildUI()
 		versionDisplay := ui.DisplayShortID(results.VersionShortId(), results.Version())
-		ctx.Printf("\n\nEphemeral version %s created.\n", versionDisplay)
-		ctx.Printf("  Label: %s\n", ephemeralLabel)
-		ctx.Printf("  TTL:   %s\n", ephemeralTTL)
-
-		// Show ephemeral access URLs (server returns resolved hostnames)
-		if results.HasAccessInfo() && results.AccessInfo() != nil {
-			info := results.AccessInfo()
-			if info.HasHostnames() {
-				for _, h := range *info.Hostnames() {
-					ctx.Printf("  URL:   https://%s\n", h)
-				}
-			}
-			if info.HasClusterHostname() && info.ClusterHostname() != "" {
-				ctx.Printf("  URL:   https://%s.%s\n", ephemeralLabel, info.ClusterHostname())
-			}
-		}
+		ctx.Printf("\n\n")
+		displayEphemeralVersion(ctx, versionDisplay, summary)
 	} else if serverOwnsDeployment {
 		// The server already advanced and settled the deployment record as the
 		// build ran; the CLI is just a viewer. Nothing to finalize.
@@ -1588,8 +1561,11 @@ func runDeploy(ctx *Context, opts deployOpts, summary *deployevents.Result, even
 	}
 
 	// Show route/access information (the "what's next" guidance) last, once we
-	// know the app is actually up.
-	displayAccessInfo(ctx, name, results)
+	// know the app is actually up. It describes the active version, so an
+	// ephemeral deploy, which printed its own URLs, skips it (MIR-1942).
+	if ephemeralLabel == "" {
+		displayAccessInfo(ctx, name, results)
+	}
 	printDeployOutcome(ctx, true, appVersionId)
 
 	return nil
@@ -2041,12 +2017,9 @@ func deployURLs(ctx *Context, accessInfo accessInfoLike, ephemeralLabel string) 
 		}
 	}
 
-	if ephemeralLabel != "" {
-		// Ephemeral previews are additionally reachable at <label>.<cluster-host>.
-		if accessInfo.ClusterHostname() != "" {
-			add("https://" + ephemeralLabel + "." + accessInfo.ClusterHostname())
-		}
-	} else if len(urls) == 0 && accessInfo.DefaultRoute() {
+	// The cluster hostname only ever serves the active version; a preview's
+	// URLs are its route hostnames above (MIR-1942).
+	if ephemeralLabel == "" && len(urls) == 0 && accessInfo.DefaultRoute() {
 		// A stable deploy with no explicit route is the default route, reachable
 		// at the cluster hostname.
 		addr := accessInfo.ClusterHostname()
@@ -2141,6 +2114,24 @@ func displayAccessInfo(ctx *Context, appName string, results deployAccessInfo) {
 		ctx.Printf("\nNo routes configured for this app.\n")
 		suggestRoute(ctx, appName)
 		ctx.Printf("To make it the default route: miren route set-default %s\n", appName)
+	}
+}
+
+// displayEphemeralVersion prints an ephemeral deploy's result from its summary,
+// so the terminal shows the same URLs as the machine-readable result.
+// s.Ephemeral must be set.
+func displayEphemeralVersion(ctx *Context, versionDisplay string, s *deploySummary) {
+	ctx.Printf("Ephemeral version %s created.\n", versionDisplay)
+	ctx.Printf("  Label: %s\n", s.Ephemeral.Label)
+	ctx.Printf("  TTL:   %s\n", s.Ephemeral.TTL)
+	for _, u := range s.URLs {
+		ctx.Printf("  URL:   %s\n", u)
+	}
+
+	if len(s.URLs) == 0 {
+		ctx.Printf("\nNo URL for this preview: no route hostname was reported for %s, and previews are served at %s.<route-host>.\n", s.App, s.Ephemeral.Label)
+		suggestRoute(ctx, s.App)
+		ctx.Printf("Preview DNS setup: https://miren.md/pr-environments\n")
 	}
 }
 
