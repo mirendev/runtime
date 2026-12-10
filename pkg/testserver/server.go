@@ -2,9 +2,9 @@ package testserver
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -31,26 +31,20 @@ import (
 	serverinfosrv "miren.dev/runtime/servers/serverinfo"
 )
 
-func TestServerConfig(t *testing.T) (string, error) {
-	t.Helper()
-
-	path := filepath.Join(t.TempDir(), "config.yaml")
-	err := os.WriteFile(path, []byte(`
-active_cluster: local
-clusters:
-	local:
-		hostname: localhost:8443
-		insecure: true
-`), 0644)
-	if err != nil {
-		return "", err
-	}
-
-	return path, nil
+// Server is a running TestServer.
+type Server struct {
+	// Address is the coordinator's RPC address, for rpc.State.Connect.
+	Address string
 }
 
 // TestServer spins up an equivalent of the dev server for testing purposes.
-func TestServer(t *testing.T) error {
+//
+// Every listener gets a free port rather than the dev server's fixed ones (8443,
+// 8444, 80, 5000): CI runs test packages in parallel, and two packages that each
+// start a TestServer would otherwise race for the same binds (MIR-2245). The OCI
+// registry therefore isn't at ocireg.Host, so cluster.local:5000 image
+// references don't resolve against it.
+func TestServer(t *testing.T) (*Server, error) {
 	ctx := t.Context()
 	// Create a cancellable context
 	ctx, ctxCancel := context.WithCancel(ctx)
@@ -59,9 +53,8 @@ func TestServer(t *testing.T) error {
 	testDeps, cleanup := testutils.NewTestDeps()
 	t.Cleanup(cleanup)
 
-	// Mirroring defaults from cli/commands/dev.go
-	optsAddress := "localhost:8443"
-	optsRunnerAddress := "localhost:8444"
+	optsAddress := fmt.Sprintf("localhost:%d", testutils.GetFreePort(t))
+	optsRunnerAddress := fmt.Sprintf("localhost:%d", testutils.GetFreePort(t))
 	optsRunnerId := "dev"
 
 	log := slog.New(slogfmt.NewTestHandler(t, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -88,7 +81,7 @@ func TestServer(t *testing.T) error {
 	if err != nil {
 		log.Error("failed to start coordinator", "error", err)
 		ctxCancel()
-		return err
+		return nil, err
 	}
 	// Cleanup runs in reverse registration order. Register the coordinator now
 	// so the HTTP and OCI servers below drain before coordinator RPC shuts down.
@@ -112,7 +105,7 @@ func TestServer(t *testing.T) error {
 	scfg, err := co.ServiceConfig()
 	if err != nil {
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	// Create RPC client to interact with coordinator
@@ -120,14 +113,14 @@ func TestServer(t *testing.T) error {
 	if err != nil {
 		log.Error("failed to create RPC client", "error", err)
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	client, err := rs.Connect(optsAddress, "entities")
 	if err != nil {
 		log.Error("failed to connect to RPC server", "error", err)
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	eac := entityserver_v1alpha.NewEntityAccessClient(client)
@@ -155,7 +148,7 @@ func TestServer(t *testing.T) error {
 	rcfg, err := co.RunnerConfig(optsRunnerAddress)
 	if err != nil {
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	// Create network service manager
@@ -201,17 +194,17 @@ func TestServer(t *testing.T) error {
 	})
 	if err != nil {
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	err = r.Start(sub, eg)
 	if err != nil {
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	httpServer := &http.Server{
-		Addr:    ":80",
+		Addr:    fmt.Sprintf(":%d", testutils.GetFreePort(t)),
 		Handler: hs,
 	}
 
@@ -244,11 +237,11 @@ func TestServer(t *testing.T) error {
 	ociRegistry := ocireg.NewRegistry(filepath.Join(tempDir, "oci"), log, ec, nil)
 
 	// Start the OCI Registry
-	err = ociRegistry.Start(ctx, ":5000")
+	err = ociRegistry.Start(ctx, fmt.Sprintf(":%d", testutils.GetFreePort(t)))
 	if err != nil {
 		log.Error("failed to start OCI registry", "error", err)
 		ctxCancel()
-		return err
+		return nil, err
 	}
 
 	// Register cleanup for OCI registry server
@@ -282,5 +275,5 @@ func TestServer(t *testing.T) error {
 	})
 
 	// Let the server run until the test ends or until an error occurs
-	return nil
+	return &Server{Address: optsAddress}, nil
 }
