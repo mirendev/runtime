@@ -1,6 +1,7 @@
 package commands
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -37,12 +38,12 @@ func maskURLUserinfo(value string) string {
 // A backend-sourced variable has no local value to mask: the bytes never
 // travelled here, only the reference did. Showing the reference — backend,
 // path, and the version this config pinned — is both safe and the only useful
-// thing to show, so --unmask has nothing extra to reveal for one.
-func displayEnvValue(value, backend string, sensitive, unmask bool) string {
+// thing to show.
+func displayEnvValue(value, backend string, sensitive bool) string {
 	if backend != "" {
 		return "\u2192 " + backend + ":" + value
 	}
-	return maskEnvValue(value, sensitive, unmask)
+	return maskEnvValue(value, sensitive)
 }
 
 // maskEnvValue is the single source of truth for how an env-var value is
@@ -66,14 +67,10 @@ func displayEnvValue(value, backend string, sensitive, unmask bool) string {
 // producer to set `sensitive`, NOT to grow this function into a pile of
 // format matchers. Hold this surface small.
 //
-// The unmask toggle (behind an explicit --unmask flag) means "give me the
-// literal bytes" — no masking, no escaping — for copying or scripting.
-// Without it, the value is rendered display-safe: control/ANSI sequences are
-// escaped so a malicious value can't corrupt terminal or CI output.
-func maskEnvValue(value string, sensitive, unmask bool) string {
-	if unmask {
-		return value
-	}
+// Values are always rendered display-safe: control/ANSI sequences are escaped
+// so a malicious value can't corrupt terminal or CI output. There is no way to
+// reveal a sensitive value; it is stored as a secret, and secrets are write-only.
+func maskEnvValue(value string, sensitive bool) string {
 	if sensitive {
 		return envRedacted
 	}
@@ -105,6 +102,10 @@ func escapeForDisplay(s string) string {
 	}
 	return b.String()
 }
+
+// errUnmaskRemoved answers the --unmask flag, kept hidden for one purpose: a
+// script that still passes it gets told why, not just that the flag is unknown.
+var errUnmaskRemoved = errors.New("--unmask has been removed: sensitive values are now stored as Miren secrets, which can't be read back. To change one, set it again with `miren env set -s KEY`")
 
 // EnvVarSpec represents a parsed environment variable specification
 type EnvVarSpec struct {
@@ -324,9 +325,13 @@ func applyEnvVars(ctx *Context, depClient *deployment_v1alpha.DeploymentClient,
 func EnvGet(ctx *Context, opts struct {
 	Key     string `position:"0" usage:"Environment variable key to get" required:"true"`
 	Service string `short:"S" long:"service" description:"Get env var for specific service (if not specified, gets global env var)"`
-	Unmask  bool   `short:"u" long:"unmask" description:"Show actual value of sensitive variables instead of masking them"`
+	Unmask  bool   `short:"u" long:"unmask" hidden:"true" description:"Removed; sensitive values can't be read back"`
 	AppCentric
 }) error {
+	if opts.Unmask {
+		return errUnmaskRemoved
+	}
+
 	cl, err := ctx.RPCClient("dev.miren.runtime/app")
 	if err != nil {
 		return err
@@ -376,7 +381,7 @@ func EnvGet(ctx *Context, opts struct {
 		}
 	}
 
-	ctx.Printf("%s\n", displayEnvValue(found.Value(), found.Backend(), found.Sensitive(), opts.Unmask))
+	ctx.Printf("%s\n", displayEnvValue(found.Value(), found.Backend(), found.Sensitive()))
 	return nil
 }
 
@@ -464,7 +469,7 @@ func EnvList(ctx *Context, opts struct {
 		for _, entry := range entries {
 			vars = append(vars, EnvVar{
 				Name:        entry.nv.Key(),
-				Value:       displayEnvValue(entry.nv.Value(), entry.nv.Backend(), entry.nv.Sensitive(), false),
+				Value:       displayEnvValue(entry.nv.Value(), entry.nv.Backend(), entry.nv.Sensitive()),
 				Sensitive:   entry.nv.Sensitive(),
 				Service:     entry.service,
 				Source:      entry.nv.Source(),
@@ -567,9 +572,8 @@ func EnvDelete(ctx *Context, opts struct {
 	return nil
 }
 
-// printEnvTable prints a formatted table of environment variables. Values are
-// always masked; there is deliberately no bulk-reveal flag — revealing a value
-// is a single-secret, explicit operation via `miren env get <key> --unmask`.
+// printEnvTable prints a formatted table of environment variables. Sensitive
+// values are always masked; nothing in the CLI reveals one.
 func printEnvTable(ctx *Context, entries []envVarEntry) {
 	// Create a gray style for masked values
 	grayStyle := lipgloss.NewStyle().Foreground(theme.Muted)
@@ -577,7 +581,7 @@ func printEnvTable(ctx *Context, entries []envVarEntry) {
 	// Build rows
 	var rows []ui.Row
 	for _, entry := range entries {
-		value := displayEnvValue(entry.nv.Value(), entry.nv.Backend(), entry.nv.Sensitive(), false)
+		value := displayEnvValue(entry.nv.Value(), entry.nv.Backend(), entry.nv.Sensitive())
 		// Gray out values we masked so it's clear the redaction is intentional.
 		if value != entry.nv.Value() {
 			value = grayStyle.Render(value)

@@ -322,6 +322,11 @@ type BuildStack struct {
 	// Secrets says where an auto-stack build mounts each build secret. The
 	// values travel separately, through WithBuildSecrets.
 	Secrets []stackbuild.Secret
+
+	// EnvSecrets are the app's sensitive variables, which an auto-stack build
+	// exposes on the steps that see EnvVars. Their values also travel through
+	// WithBuildSecrets.
+	EnvSecrets []stackbuild.Secret
 }
 
 type ImageConfig struct {
@@ -432,6 +437,7 @@ func (b *Buildkit) buildImage(
 			AlpineImage: bs.AlpineImage,
 			EnvVars:     bs.EnvVars,
 			Secrets:     bs.Secrets,
+			EnvSecrets:  bs.EnvSecrets,
 		}
 
 		stack, err := stackbuild.DetectStack(bs.CodeDir, buildOpts)

@@ -198,7 +198,7 @@ ref = "payments/stripe-key"
 | `backend` | string | [Secret](./secrets.md) backend to source the value from | `""` |
 | `ref` | string | Reference to the secret within that backend | `""` |
 | `required` | bool | Fail deploy if value is empty | `false` |
-| `sensitive` | bool | Mask value in CLI output and logs | `false` |
+| `sensitive` | bool | Store the value as a [secret](./secrets.md#sensitive-env-vars-are-stored-as-secrets) and mask it in CLI output | `false` |
 | `description` | string | Human-readable explanation of this variable | — |
 
 :::note[Validation]

@@ -21,7 +21,7 @@ miren env get <key> [flags]
 ## Flags
 
 - `--service, -S` — Get env var for specific service (if not specified, gets global env var)
-- `--unmask, -u` — Show actual value of sensitive variables instead of masking them
+- `--unmask, -u` — Removed; sensitive values can't be read back
 
 ## Config Options
 
@@ -45,12 +45,6 @@ miren env get <key> [flags]
 
 ```bash
 miren env get DATABASE_URL
-```
-
-**Reveal a sensitive variable:**
-
-```bash
-miren env get SECRET_KEY --unmask
 ```
 
 ## See also

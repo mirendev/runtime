@@ -1356,22 +1356,90 @@ func isSystemEnvVar(key string) bool {
 // computeBuildEnvVars computes the merged set of environment variables to inject
 // into the build process. It reuses the same merge logic as runtime config:
 // existing config vars + app.toml vars + CLI vars, then filters out system-managed vars.
+//
+// Plain vars come back as a map for build-args and stack env. Sensitive ones
+// come back separately: they reach a build only through BuildKit's secrets
+// session, never as a build-arg, which would write the value into the image's
+// layers and cache.
+//
+// A var sourced from a secret backend reaches the build only if it is a
+// sensitive value that was sealed into the app's own secret, since those used
+// to reach builds as build-args. A reference someone wrote by hand stays
+// runtime-only: it never did reach a build, and a build declares what it needs
+// through [[build.secrets]].
 func computeBuildEnvVars(
 	existingVars []core_v1alpha.ConfigSpecVariables,
 	ac *appconfig.AppConfig,
 	cliVars []*build_v1alpha.EnvironmentVariable,
-) map[string]string {
+	appName string,
+) (map[string]string, []core_v1alpha.ConfigSpecVariables) {
 	merged := mergeVariablesFromAppConfig(existingVars, ac)
 	merged = mergeCliEnvVars(merged, cliVars)
 
 	result := make(map[string]string)
+	var sensitive []core_v1alpha.ConfigSpecVariables
 	for _, v := range merged {
 		if isSystemEnvVar(v.Key) {
 			continue
 		}
+		if v.Backend != "" {
+			if isSealedFor(v, appName) {
+				sensitive = append(sensitive, v)
+			}
+			continue
+		}
+		if v.Sensitive {
+			sensitive = append(sensitive, v)
+			continue
+		}
 		result[v.Key] = v.Value
 	}
-	return result
+	slices.SortFunc(sensitive, func(a, b core_v1alpha.ConfigSpecVariables) int { return strings.Compare(a.Key, b.Key) })
+	return result, sensitive
+}
+
+// isSealedFor reports whether v references the secret its own sensitive value
+// was sealed into, rather than one written by hand.
+func isSealedFor(v core_v1alpha.ConfigSpecVariables, appName string) bool {
+	if !v.Sensitive || v.Backend != secret.ClusterBackendName {
+		return false
+	}
+	path, _, err := secret.ParseRef(v.Value)
+	return err == nil && path == secret.SealPath(appName, "", v.Key)
+}
+
+// resolveSensitiveBuildEnv returns the value of each sensitive build variable,
+// keyed by name. An inline value is used as is. A reference is resolved, and
+// reaches the build only if app owns it: a sealed value always has an owner,
+// so an unowned secret at a sealed path was written by hand and stays out,
+// like any other hand-written reference.
+func (b *Builder) resolveSensitiveBuildEnv(ctx context.Context, vars []core_v1alpha.ConfigSpecVariables, app entity.Id) (map[string][]byte, error) {
+	if len(vars) == 0 {
+		return nil, nil
+	}
+	values := make(map[string][]byte, len(vars))
+	for _, v := range vars {
+		if v.Backend == "" {
+			values[v.Key] = []byte(v.Value)
+			continue
+		}
+		if b.Secrets == nil {
+			return nil, fmt.Errorf("variable %s references secret %s but this cluster has no secret backends configured", v.Key, v.Value)
+		}
+		sv, err := b.Secrets.ResolveRef(ctx, v.Backend, v.Value)
+		if err != nil {
+			return nil, fmt.Errorf("resolving variable %s for the build: %w", v.Key, err)
+		}
+		if err := secret.CheckOwner(sv, string(app)); err != nil {
+			return nil, fmt.Errorf("variable %s: %w", v.Key, err)
+		}
+		if sv.Owner != string(app) {
+			b.Log.Debug("leaving an unowned secret out of the build", "variable", v.Key)
+			continue
+		}
+		values[v.Key] = sv.Bytes
+	}
+	return values, nil
 }
 
 func (b *Builder) PrepareUpload(ctx context.Context, state *build_v1alpha.BuilderPrepareUpload) error {

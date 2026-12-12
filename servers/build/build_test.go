@@ -2023,6 +2023,8 @@ func TestComputeBuildEnvVars(t *testing.T) {
 		appConfig    *appconfig.AppConfig
 		cliVars      []*build_v1alpha.EnvironmentVariable
 		wantVars     map[string]string
+		// wantSensitive names the vars kept out of build args, in order.
+		wantSensitive []string
 	}{
 		{
 			name:         "empty inputs",
@@ -2092,15 +2094,26 @@ func TestComputeBuildEnvVars(t *testing.T) {
 			},
 		},
 		{
-			name: "sensitive vars are included",
+			// A build-arg is written into the image's layers and cache, so
+			// sensitive vars travel as build secrets instead. Of the
+			// secret-backed ones, only a value sealed into its own secret
+			// comes along; a hand-written reference stays runtime-only.
+			name: "sensitive vars are kept out of build args",
 			existingVars: []core_v1alpha.ConfigSpecVariables{
 				{Key: "SECRET_KEY", Value: "super-secret", Sensitive: true, Source: "manual"},
+				{Key: "STRIPE_KEY", Value: "shop/STRIPE_KEY@s1", Backend: "cluster", Sensitive: true, Source: "manual"},
+				{Key: "PAYMENTS_KEY", Value: "payments/stripe-key@x1A", Backend: "cluster", Sensitive: true, Source: "manual"},
+				{Key: "OTHER_APP_KEY", Value: "blog/OTHER_APP_KEY@s1", Backend: "cluster", Sensitive: true, Source: "manual"},
+				{Key: "VAULT_KEY", Value: "shop/VAULT_KEY", Backend: "prod-vault", Sensitive: true, Source: "manual"},
+				{Key: "LOG_LEVEL", Value: "info", Source: "manual"},
 			},
-			appConfig: nil,
-			cliVars:   nil,
+			cliVars: []*build_v1alpha.EnvironmentVariable{
+				makeEnvVar("DEPLOY_TOKEN", "from-cli", true),
+			},
 			wantVars: map[string]string{
-				"SECRET_KEY": "super-secret",
+				"LOG_LEVEL": "info",
 			},
+			wantSensitive: []string{"DEPLOY_TOKEN", "SECRET_KEY", "STRIPE_KEY"},
 		},
 		{
 			name: "full merge: existing + app config + CLI with system filtering",
@@ -2129,8 +2142,13 @@ func TestComputeBuildEnvVars(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result := computeBuildEnvVars(tt.existingVars, tt.appConfig, tt.cliVars)
+			result, sensitive := computeBuildEnvVars(tt.existingVars, tt.appConfig, tt.cliVars, "shop")
 			assert.Equal(t, tt.wantVars, result)
+			var keys []string
+			for _, v := range sensitive {
+				keys = append(keys, v.Key)
+			}
+			assert.Equal(t, tt.wantSensitive, keys)
 		})
 	}
 }

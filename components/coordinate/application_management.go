@@ -90,7 +90,7 @@ func (c *ApplicationManagement) Start(ctx context.Context) error {
 
 	c.addonRegistry = addonRegistry
 	c.addonFramework = addonFramework
-	c.appInfo = app.NewAppInfo(c.Log, ec, c.Cpu, c.Mem, c.HTTP, c.secrets.Registry())
+	c.appInfo = app.NewAppInfo(c.Log, ec, c.Cpu, c.Mem, c.HTTP, c.secrets.ConfigSecrets())
 	if err := c.exposeManagementAPIs(ctx); err != nil {
 		return err
 	}
@@ -130,7 +130,7 @@ func (c *ApplicationManagement) exposeManagementAPIs(ctx context.Context) error 
 	}
 	ai := c.appInfo
 	addonRegistry := c.addonRegistry
-	secretRegistry := c.secrets.Registry()
+	secretRegistry := c.secrets.ConfigSecrets()
 
 	server.ExposeValue("dev.miren.runtime/app", app_v1alpha.AdaptCrud(ai))
 	server.ExposeValue("dev.miren.runtime/app-status", app_v1alpha.AdaptAppStatus(ai))
