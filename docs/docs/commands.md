@@ -94,6 +94,9 @@ Complete reference for all `miren` CLI commands.
 | Command | Description |
 |---------|-------------|
 | [`miren cloud`](./command/cloud.md) | Miren Cloud authentication |
+| [`miren cloud api`](./command/cloud-api.md) | Call Miren Cloud's API |
+| [`miren cloud api raw`](./command/cloud-api-raw.md) | Send a request to any Miren Cloud API endpoint |
+| [`miren cloud api refresh`](./command/cloud-api-refresh.md) | Fetch the latest API description from Miren Cloud |
 | [`miren cloud login`](./command/cloud-login.md) | Authenticate with miren.cloud |
 | [`miren cloud logout`](./command/cloud-logout.md) | Remove local authentication credentials |
 | [`miren cloud whoami`](./command/cloud-whoami.md) | Display information about the current authenticated user |
