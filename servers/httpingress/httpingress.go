@@ -3,6 +3,7 @@ package httpingress
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -691,46 +692,46 @@ func (h *Server) handleRequest(w http.ResponseWriter, req *http.Request) {
 	}
 
 	var appName string
-	var statusCode int
-	var bytesWritten int
 
 	rw := &responseWriter{
 		ResponseWriter: w,
 		statusCode:     http.StatusOK, // default if not explicitly set
 	}
 
-	h.serveHTTPWithMetrics(rw, req, &appName)
-
-	statusCode = rw.statusCode
-	bytesWritten = rw.bytesWritten
-
-	span.SetAttributes(
-		attribute.Int("http.response.status_code", statusCode),
-		attribute.String("miren.app.name", appName),
-	)
-
-	// A loading page describes ingress startup, not an app request or failure.
-	if h.httpMetrics != nil && !loadingPage {
-		if appName == "" {
-			appName = "unknown"
+	record := sync.OnceFunc(func() {
+		// A loading page describes ingress startup, not an app request or failure.
+		if h.httpMetrics == nil || loadingPage {
+			return
 		}
 
-		duration := time.Since(start)
+		app := cmp.Or(appName, "unknown")
 		// Use background context to ensure metrics are recorded even if request context is cancelled
-		metricsCtx := context.Background()
-		err := h.httpMetrics.RecordRequest(metricsCtx, metrics.HTTPRequest{
+		err := h.httpMetrics.RecordRequest(context.Background(), metrics.HTTPRequest{
 			Timestamp:    start,
-			App:          appName,
+			App:          app,
 			Method:       req.Method,
 			Path:         req.URL.Path,
-			StatusCode:   statusCode,
-			DurationMs:   duration.Milliseconds(),
-			ResponseSize: int64(bytesWritten),
+			StatusCode:   rw.statusCode,
+			DurationMs:   time.Since(start).Milliseconds(),
+			ResponseSize: int64(rw.bytesWritten),
 		})
 		if err != nil {
-			h.Log.Error("Failed to record HTTP request", "error", err, "app", appName)
+			h.Log.Error("Failed to record HTTP request", "error", err, "app", app)
 		}
-	}
+	})
+
+	// An upgraded request returns only when its tunnel closes, possibly hours
+	// later. Recording it then would report the tunnel's lifetime as latency and
+	// write the current counter values at a timestamp far in the past.
+	rw.onUpgrade = record
+
+	h.serveHTTPWithMetrics(rw, req, &appName)
+	record()
+
+	span.SetAttributes(
+		attribute.Int("http.response.status_code", rw.statusCode),
+		attribute.String("miren.app.name", appName),
+	)
 }
 
 func (h *Server) handleRequestPanic(req *http.Request, recovered any) {
@@ -1482,6 +1483,9 @@ type responseWriter struct {
 	http.ResponseWriter
 	statusCode   int
 	bytesWritten int
+
+	// onUpgrade, if set, runs when the connection switches protocols.
+	onUpgrade func()
 }
 
 func (rw *responseWriter) WriteHeader(code int) {
@@ -1504,8 +1508,19 @@ func (rw *responseWriter) Unwrap() http.ResponseWriter {
 // Unwrap, because middleware such as the WAF (Coraza) type-asserts
 // http.Hijacker and http.Flusher on the writer it receives. Without them,
 // websocket upgrades and streamed responses fail behind a WAF-enabled route.
+//
+// The reverse proxy hijacks only to switch protocols, and then writes the 101 to
+// the raw connection, so this is where the writer learns of it.
 func (rw *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
-	return http.NewResponseController(rw.ResponseWriter).Hijack()
+	conn, brw, err := http.NewResponseController(rw.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	rw.statusCode = http.StatusSwitchingProtocols
+	if rw.onUpgrade != nil {
+		rw.onUpgrade()
+	}
+	return conn, brw, nil
 }
 
 func (rw *responseWriter) Flush() {
