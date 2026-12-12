@@ -1173,14 +1173,15 @@ func TestCheckForStalePendingSandboxes(t *testing.T) {
 	require.NoError(t, err)
 	pool.ID = poolID
 
-	// Create a stale PENDING sandbox (6 minutes old)
+	// Create a stale PENDING sandbox whose start began 6 minutes ago
 	// Set NowFunc to 6 minutes ago, create the sandbox, then reset
 	staleTime := time.Now().Add(-6 * time.Minute)
 	server.Store.NowFunc = func() time.Time { return staleTime }
 
 	staleSb := &compute_v1alpha.Sandbox{
-		Status: compute_v1alpha.PENDING,
-		Spec:   pool.SandboxSpec,
+		Status:        compute_v1alpha.PENDING,
+		Spec:          pool.SandboxSpec,
+		BootStartedAt: staleTime,
 	}
 	staleSbID, err := server.Client.Create(ctx, "stale-sb", staleSb,
 		entityserver.WithLabels(types.LabelSet("service", "web", "pool", poolID.String())))
@@ -1267,6 +1268,57 @@ func TestStalePendingDoesNotOverwriteRunning(t *testing.T) {
 	assert.Equal(t, compute_v1alpha.STARTUP_RUNNING, sb.StartupOutcome)
 }
 
+// TestStalePendingCountsFromBootStart tests that time spent waiting for a
+// runner doesn't count toward the start timeout, while a sandbox no runner
+// picks up is still retired after QueuedSandboxTimeout.
+func TestStalePendingCountsFromBootStart(t *testing.T) {
+	ctx := context.Background()
+	log := testutils.TestLogger(t)
+
+	server, cleanup := testutils.NewInMemEntityServer(t)
+	defer cleanup()
+
+	now := time.Now()
+	create := func(name string, age time.Duration, bootStartedAt time.Time) entity.Id {
+		t.Helper()
+		createdAt := now.Add(-age)
+		server.Store.NowFunc = func() time.Time { return createdAt }
+		defer func() { server.Store.NowFunc = nil }()
+		id, err := server.Client.Create(ctx, name, &compute_v1alpha.Sandbox{
+			Status:        compute_v1alpha.PENDING,
+			BootStartedAt: bootStartedAt,
+		})
+		require.NoError(t, err)
+		return id
+	}
+
+	queued := create("queued-6m", 6*time.Minute, time.Time{})
+	startedLate := create("queued-20m-started-1m", 20*time.Minute, now.Add(-time.Minute))
+	hung := create("queued-20m-started-6m", 20*time.Minute, now.Add(-6*time.Minute))
+	abandoned := create("queued-31m", 31*time.Minute, time.Time{})
+
+	manager := NewManager(log, server.EAC)
+	require.NoError(t, manager.checkForStalePendingSandboxes(ctx))
+
+	status := func(id entity.Id) compute_v1alpha.SandboxStatus {
+		t.Helper()
+		resp, err := server.EAC.Get(ctx, id.String())
+		require.NoError(t, err)
+		var sb compute_v1alpha.Sandbox
+		sb.Decode(resp.Entity().Entity())
+		return sb.Status
+	}
+
+	assert.Equal(t, compute_v1alpha.PENDING, status(queued),
+		"a sandbox still waiting for a runner is not a hung start")
+	assert.Equal(t, compute_v1alpha.PENDING, status(startedLate),
+		"the start timeout runs from boot start, not creation")
+	assert.Equal(t, compute_v1alpha.STOPPED, status(hung),
+		"a start running past PendingSandboxTimeout is retired")
+	assert.Equal(t, compute_v1alpha.STOPPED, status(abandoned),
+		"a sandbox no runner picks up is retired after QueuedSandboxTimeout")
+}
+
 // TestStalePendingSandboxUnblocksPoolCapacity tests that marking a stale
 // PENDING sandbox as STOPPED frees pool capacity, allowing the pool to
 // create a replacement sandbox on the next reconcile.
@@ -1292,13 +1344,14 @@ func TestStalePendingSandboxUnblocksPoolCapacity(t *testing.T) {
 	require.NoError(t, err)
 	pool.ID = poolID
 
-	// Create a stuck PENDING sandbox (6 minutes old)
+	// Create a stuck PENDING sandbox whose start began 6 minutes ago
 	staleTime := time.Now().Add(-6 * time.Minute)
 	server.Store.NowFunc = func() time.Time { return staleTime }
 
 	stuckSb := &compute_v1alpha.Sandbox{
-		Status: compute_v1alpha.PENDING,
-		Spec:   pool.SandboxSpec,
+		Status:        compute_v1alpha.PENDING,
+		Spec:          pool.SandboxSpec,
+		BootStartedAt: staleTime,
 	}
 	_, err = server.Client.Create(ctx, "stuck-sb", stuckSb,
 		entityserver.WithLabels(types.LabelSet("service", "web", "pool", poolID.String(), "instance", "0")))

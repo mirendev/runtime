@@ -249,6 +249,10 @@ kinds:
       choices: [startup_running, startup_failed]
       doc: Durable distinction between a sandbox that reached RUNNING and one that failed before then
 
+    boot_started_at:
+      type: time
+      doc: When a runner began creating this sandbox; unset while it waits in the runner's queue
+
     stop_requested_at:
       type: time
       doc: Records intentional stop requests, surviving teardown to DEAD; presence distinguishes requested stops from unexpected exits
