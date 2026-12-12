@@ -368,7 +368,7 @@ func validFieldsForPath(path string) ([]string, bool) {
 
 // validFields maps section paths to their valid field names.
 var validFields = map[string][]string{
-	"":                       {"name", "static", "env", "concurrency", "services", "tasks", "web", "build", "include", "addons", "aliases", "workload_role"},
+	"":                       {"name", "static", "env", "concurrency", "services", "tasks", "web", "build", "include", "addons", "aliases", "workload_role", "startup_tier"},
 	"static":                 {"dir"},
 	"services.*":             {"command", "port", "port_name", "port_type", "ports", "image", "env", "concurrency", "disks", "port_timeout"},
 	"services.*.concurrency": {"mode", "requests_per_instance", "scale_down_delay", "num_instances", "shutdown_timeout"},

@@ -329,6 +329,9 @@ type AppConfig struct {
 	Aliases      map[string]string         `toml:"aliases,omitempty"`
 	WorkloadRole string                    `toml:"workload_role,omitempty"`
 
+	// StartupTier is a pointer because 0 is a real tier and unset means the default.
+	StartupTier *int `toml:"startup_tier,omitempty"`
+
 	// Web says whether the app has a long-running web process. It is a pointer
 	// because `false` is the zero value and "unset" has to stay distinguishable
 	// from "explicitly false": unset preserves the historical behavior of
@@ -463,6 +466,13 @@ func (ac *AppConfig) Validate() error {
 		page := ac.Static.ErrorPage
 		if filepath.IsAbs(page) || filepath.Clean(page) != page || page == "." || page == ".." || strings.HasPrefix(page, "../") || strings.Contains(page, "\\") {
 			return &ValidationError{KeyPath: "static.error_page", Message: "static.error_page must be a relative path within static.dir"}
+		}
+	}
+
+	if ac.StartupTier != nil && (*ac.StartupTier < 0 || *ac.StartupTier > 6) {
+		return &ValidationError{
+			KeyPath: "startup_tier",
+			Message: fmt.Sprintf("startup_tier must be between 0 and 6, got %d", *ac.StartupTier),
 		}
 	}
 

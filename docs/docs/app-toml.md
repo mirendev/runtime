@@ -88,6 +88,7 @@ tail = "logs app -f"
 | `include` | string[] | Extra files or directories to include in the build context | — |
 | `concurrency` | int | **Legacy.** Global concurrency target. Use `[services.<name>.concurrency]` instead. | — |
 | `workload_role` | string | Role for this app's sandbox [in-cluster API access](./in-cluster-api.md). Only app-scoped roles may be set here; cluster-scoped roles require an operator. | `app-readonly` |
+| `startup_tier` | int | Where this app starts when a node boots cold, from `0` to `6`. Earlier tiers start first. See [Startup Tiers](#startup-tier). | `5` |
 | `web` | bool | Whether the app has a long-running web process. Set `web = false` for an app made entirely of [tasks](#tasks). | Unset — a web service is synthesized if nothing declares one, except for static-only apps and task-only apps with no services |
 
 ### `web` and the synthesized web service {#web}
@@ -169,6 +170,41 @@ If an app declares tasks, declares no services, and doesn't set `web`, the build
 fails rather than guessing. Without that, a task-only app would quietly acquire
 a web service built from its image entrypoint and keep it running forever.
 :::
+
+### Startup Tiers {#startup-tier}
+
+When a node boots cold, its sandboxes have to be started again. Miren starts
+them in tiers, `0` first, so an app doesn't boot before the database
+it connects to, fail, and take a start slot the database needed.
+
+| Tier | Name | Who's in it |
+|------|------|-------------|
+| 0 | Early Platform | Core dependencies and monitors; set in `app.toml` |
+| 1 | Platform | Platform services you run as apps, such as monitoring; set in `app.toml` |
+| 2 | Early Addons | Anything that must be up before the addons; set in `app.toml` |
+| 3 | Addons | [Addons](#addons), by default |
+| 4 | Early Apps | Apps other apps depend on; set in `app.toml` |
+| 5 | General Apps | Apps, by default |
+| 6 | Late Stage | Low-priority tools; set in `app.toml` |
+
+An app that other apps call, such as an auth service, can move ahead of them:
+
+```toml
+name = "auth"
+startup_tier = 4
+```
+
+The ordering only applies while a node is starting. For the first 10 minutes
+after Miren starts, a service with no running instances waits until the
+earlier-tier services have theirs running. A service that's already up, or
+an idle app waking up later, starts right away.
+
+A tier holds the next one for at most 3 minutes. If something in an
+earlier tier hasn't come up by then, the later tiers start anyway. An
+earlier-tier service that's crash-looping isn't waited on.
+
+Changing `startup_tier` takes effect on the next deploy and doesn't restart
+the app's running instances.
 
 ## `[[env]]` — Environment Variables {#env}
 

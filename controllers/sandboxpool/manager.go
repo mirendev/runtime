@@ -33,6 +33,7 @@ type Manager struct {
 	eac    *entityserver_v1alpha.EntityAccessClient
 	ctx    context.Context
 	cancel context.CancelFunc
+	tiers  *startupOrder
 }
 
 // NewManager creates a new SandboxPoolManager
@@ -41,8 +42,9 @@ func NewManager(
 	eac *entityserver_v1alpha.EntityAccessClient,
 ) *Manager {
 	return &Manager{
-		log: log.With("module", "sandboxpool"),
-		eac: eac,
+		log:   log.With("module", "sandboxpool"),
+		eac:   eac,
+		tiers: newStartupOrder(),
 	}
 }
 
@@ -160,6 +162,11 @@ func (m *Manager) Reconcile(ctx context.Context, pool *compute_v1alpha.SandboxPo
 			"desired", desired,
 			"max_size", concurrency.MaxPoolSize)
 		desired = concurrency.MaxPoolSize
+	}
+
+	// Hold a cold pool while earlier startup tiers come up; resync retries it
+	if actual < desired && m.holdForEarlierTiers(ctx, pool, actual) {
+		return m.updatePoolStatus(ctx, pool, actual, ready, meta)
 	}
 
 	// Scale up if needed

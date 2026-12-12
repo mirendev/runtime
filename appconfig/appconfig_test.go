@@ -1873,6 +1873,29 @@ port_timeout = "2m"
 	})
 }
 
+func TestStartupTier(t *testing.T) {
+	t.Run("unset stays unset", func(t *testing.T) {
+		ac, err := Parse([]byte(`name = "test-app"`))
+		require.NoError(t, err)
+		assert.Nil(t, ac.StartupTier)
+	})
+
+	t.Run("zero is a tier", func(t *testing.T) {
+		ac, err := Parse([]byte("name = \"test-app\"\nstartup_tier = 0\n"))
+		require.NoError(t, err)
+		require.NotNil(t, ac.StartupTier)
+		assert.Equal(t, 0, *ac.StartupTier)
+	})
+
+	for _, bad := range []string{"-1", "7"} {
+		t.Run("rejects "+bad, func(t *testing.T) {
+			_, err := Parse([]byte("name = \"test-app\"\nstartup_tier = " + bad + "\n"))
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "startup_tier must be between 0 and 6")
+		})
+	}
+}
+
 func TestParseTasks(t *testing.T) {
 	config := `
 name = "test-app"

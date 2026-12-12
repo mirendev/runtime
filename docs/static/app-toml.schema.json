@@ -19,6 +19,7 @@
     "include": {"type": "array", "description": "Extra files or directories to include in the build context, relative to the source root.", "items": {"type": "string"}, "uniqueItems": true},
     "concurrency": {"type": "integer", "description": "Legacy global concurrency target. Prefer per-service concurrency.", "minimum": 0, "deprecated": true},
     "workload_role": {"type": "string", "description": "App-scoped role used for in-cluster API access.", "default": "app-readonly"},
+    "startup_tier": {"type": "integer", "description": "Cold-start order, 0 to 6. Earlier tiers start first; addons default to 3 and apps to 5.", "minimum": 0, "maximum": 6, "default": 5},
     "web": {"type": "boolean", "description": "Whether Miren may synthesize a long-running web service when none is declared."},
     "env": {"type": "array", "description": "Environment variables available to every service.", "items": {"$ref": "#/$defs/env"}},
     "build": {"$ref": "#/$defs/build"},
