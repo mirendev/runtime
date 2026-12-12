@@ -1492,6 +1492,36 @@ func TestManagerPoolReuse_NoOrphanedSandboxes(t *testing.T) {
 
 // TestManagerDecommissionedPool_NoCrashDetection verifies that DEAD sandboxes
 // in a decommissioned pool (desired=0, no references) don't trigger crash detection.
+// TestCooldownKeepsAddonPoolDesired tests that crash cooldown scales an app
+// pool left behind by a deploy to zero, but leaves an addon pool's desired
+// count alone. Addon pools have no version and nothing would scale them back.
+func TestCooldownKeepsAddonPoolDesired(t *testing.T) {
+	ctx := context.Background()
+	server, cleanup := testutils.NewInMemEntityServer(t)
+	defer cleanup()
+	manager := NewManager(testutils.TestLogger(t), server.EAC)
+
+	reconcileInCooldown := func(name string, version entity.Id) *compute_v1alpha.SandboxPool {
+		t.Helper()
+		pool := &compute_v1alpha.SandboxPool{
+			DesiredInstances:      1,
+			ConsecutiveCrashCount: 1,
+			CooldownUntil:         time.Now().Add(time.Minute),
+			SandboxSpec:           compute_v1alpha.SandboxSpec{Version: version},
+		}
+		id, err := server.Client.Create(ctx, name, pool)
+		require.NoError(t, err)
+		pool.ID = id
+		require.NoError(t, manager.Reconcile(ctx, pool, nil))
+		return pool
+	}
+
+	assert.Equal(t, int64(1), reconcileInCooldown("addon", "").DesiredInstances,
+		"an addon pool keeps its desired count through cooldown")
+	assert.Equal(t, int64(0), reconcileInCooldown("orphaned", "ver-1").DesiredInstances,
+		"an app pool no version references still scales to zero")
+}
+
 func TestManagerDecommissionedPool_NoCrashDetection(t *testing.T) {
 	ctx := context.Background()
 	log := testutils.TestLogger(t)
