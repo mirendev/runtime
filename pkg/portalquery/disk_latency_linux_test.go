@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -268,6 +269,19 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root block tracepoints")
 	}
+	// Other tests (and processes) write to the same disk concurrently and may
+	// remove their cgroups before we stat them, so only accept bios charged to
+	// this process's own cgroup, which stays alive for the whole test.
+	selfCgroup, err := os.ReadFile("/proc/self/cgroup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfPath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(selfCgroup)), "0::"))
+	selfStat, err := os.Stat("/sys/fs/cgroup" + selfPath)
+	if err != nil {
+		t.Skipf("own cgroup not visible: %v", err)
+	}
+	selfIno := selfStat.Sys().(*syscall.Stat_t).Ino
 	for _, phase := range []string{"entry", "completion"} {
 		t.Run(phase, func(t *testing.T) {
 			f, err := os.CreateTemp(t.TempDir(), "block-latency")
@@ -303,7 +317,7 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 						t.Fatal(err)
 					}
 				case e := <-got:
-					if e.Disk != nil && e.Disk.Operation == "write" {
+					if e.Disk != nil && e.Disk.Operation == "write" && e.Disk.IOCgroupID != nil && *e.Disk.IOCgroupID == selfIno {
 						found = e
 					}
 				case err := <-done:
