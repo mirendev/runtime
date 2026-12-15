@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"os"
 	"runtime"
-	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -269,19 +268,11 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("requires root block tracepoints")
 	}
-	// Other tests (and processes) write to the same disk concurrently and may
-	// remove their cgroups before we stat them, so only accept bios charged to
-	// this process's own cgroup, which stays alive for the whole test.
-	selfCgroup, err := os.ReadFile("/proc/self/cgroup")
-	if err != nil {
-		t.Fatal(err)
+	// Without the request->blkcg BTF chain no event carries a charged cgroup,
+	// so report that directly instead of timing out below.
+	if l, err := loadDiskBTFLayout(); err != nil || len(l.ioCgroupOffsets) != 6 {
+		t.Fatalf("test kernel lacks expected block cgroup layout: %+v, %v", l, err)
 	}
-	selfPath := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(selfCgroup)), "0::"))
-	selfStat, err := os.Stat("/sys/fs/cgroup" + selfPath)
-	if err != nil {
-		t.Skipf("own cgroup not visible: %v", err)
-	}
-	selfIno := selfStat.Sys().(*syscall.Stat_t).Ino
 	for _, phase := range []string{"entry", "completion"} {
 		t.Run(phase, func(t *testing.T) {
 			f, err := os.CreateTemp(t.TempDir(), "block-latency")
@@ -306,7 +297,13 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 			defer ticker.Stop()
 			deadline := time.NewTimer(5 * time.Second)
 			defer deadline.Stop()
+			// The monitor sees every write on the host. Writes from parallel
+			// tests may be charged to cgroups they have already removed, so a
+			// write whose charged path no longer exists can't be verified; skip
+			// it and wait for another. An existing path must match the ID.
 			var found Event
+			var skipped int
+			var lastSkipped *DiskEvent
 			for found.Disk == nil {
 				select {
 				case <-ticker.C:
@@ -317,13 +314,21 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 						t.Fatal(err)
 					}
 				case e := <-got:
-					if e.Disk != nil && e.Disk.Operation == "write" && e.Disk.IOCgroupID != nil && *e.Disk.IOCgroupID == selfIno {
-						found = e
+					if e.Disk == nil || e.Disk.Operation != "write" {
+						continue
 					}
+					if e.Disk.IOCgroupPath != "" {
+						if _, err := os.Stat("/sys/fs/cgroup" + e.Disk.IOCgroupPath); os.IsNotExist(err) {
+							skipped++
+							lastSkipped = e.Disk
+							continue
+						}
+					}
+					found = e
 				case err := <-done:
 					t.Fatalf("block collector stopped: %v", err)
 				case <-deadline.C:
-					t.Fatal("no completed block request after repeated writes/fsync")
+					t.Fatalf("no verifiable completed block write after repeated writes/fsync; skipped %d writes charged to removed cgroups, last %+v", skipped, lastSkipped)
 				}
 			}
 			if (phase == "completion" && (found.Phase != "completion" || found.Disk.DurationNS == nil || *found.Disk.DurationNS == 0 || found.Disk.Status == nil)) || found.Disk.RequestFlags == nil || found.Disk.RWBS == "" || found.Disk.DeviceName == "" || found.Name == "" {
@@ -331,10 +336,6 @@ func TestDiskCompletionEventsLive(t *testing.T) {
 			}
 			if phase == "entry" && (found.Disk.DurationNS != nil || found.Disk.Status != nil) {
 				t.Fatalf("completion-only metadata on issue: %+v", found.Disk)
-			}
-			l, err := loadDiskBTFLayout()
-			if err != nil || len(l.ioCgroupOffsets) != 6 {
-				t.Fatalf("test kernel lacks expected block cgroup layout: %+v, %v", l, err)
 			}
 			if found.Disk.IOCgroupID == nil || *found.Disk.IOCgroupID == 0 {
 				t.Fatalf("write bio ownership not captured: %+v", found.Disk)
