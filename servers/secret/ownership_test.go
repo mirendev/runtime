@@ -100,13 +100,20 @@ func TestBoundCallerOwnsWhatItCreates(t *testing.T) {
 	})
 
 	t.Run("plaintext leaves only for the owning app", func(t *testing.T) {
-		// A runner that predates ownership names no app, and must not be
-		// handed a value it would not know to keep from other sandboxes.
-		_, err := c.Resolve(ctx, "", ref, "")
-		require.ErrorContains(t, err, "requires app_id")
-
-		_, err = c.Resolve(ctx, "", ref, "app/other")
+		_, err := c.Resolve(ctx, "", ref, "app/other")
 		require.ErrorContains(t, err, "belongs to another app")
+
+		// A caller bound to the owner still has to name it.
+		_, err = c.Resolve(boundTo(ctx, "shop"), "", ref, "")
+		require.ErrorContains(t, err, "requires app_id")
+	})
+
+	t.Run("a runner from before ownership still resolves it, for one release", func(t *testing.T) {
+		// It names no app. Sensitive values are now sealed into secrets the
+		// app owns, and its sandboxes need them until it's upgraded.
+		got, err := c.Resolve(ctx, "", ref, "")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("hunter2"), got.Value())
 	})
 
 	t.Run("an unbound caller is not narrowed", func(t *testing.T) {

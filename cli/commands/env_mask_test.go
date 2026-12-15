@@ -84,7 +84,7 @@ func TestMaskURLUserinfoNoLeak(t *testing.T) {
 }
 
 // TestPrintEnvTableDoesNotLeak drives the real table renderer end-to-end and
-// asserts the DATABASE_URL password never reaches the output unless unmasked.
+// asserts the DATABASE_URL password never reaches the output.
 // This is the exact surface (name-match-only) that leaked in the reported bug.
 func TestPrintEnvTableDoesNotLeak(t *testing.T) {
 	nv := &app_v1alpha.NamedValue{}
@@ -93,8 +93,7 @@ func TestPrintEnvTableDoesNotLeak(t *testing.T) {
 	nv.SetSensitive(false) // deliberately NOT marked sensitive — key name gives no hint
 	entries := []envVarEntry{{nv: nv, service: ""}}
 
-	// The table has no bulk-reveal path: it always masks. Single-secret reveal
-	// is only via `miren env get <key> --unmask`.
+	// The table always masks; nothing in the CLI reveals a sensitive value.
 	var buf bytes.Buffer
 	ctx := &Context{Stdout: &buf}
 	printEnvTable(ctx, entries)
@@ -112,7 +111,6 @@ func TestMaskEnvValue(t *testing.T) {
 		name      string
 		value     string
 		sensitive bool
-		unmask    bool
 		want      string
 	}{
 		{
@@ -132,41 +130,20 @@ func TestMaskEnvValue(t *testing.T) {
 			want:  "production",
 		},
 		{
-			name:      "unmask reveals sensitive value",
-			value:     "supersecret",
-			sensitive: true,
-			unmask:    true,
-			want:      "supersecret",
-		},
-		{
-			name:   "unmask reveals url credentials",
-			value:  "postgres://admin:s3cr3t@db/app",
-			unmask: true,
-			want:   "postgres://admin:s3cr3t@db/app",
-		},
-		{
 			// Display path escapes control/ANSI sequences so a hostile value
 			// can't corrupt terminal or CI output.
 			name:  "non-sensitive value escapes ansi and control chars",
 			value: "\x1b[31mred\x1b[0m\nsecond",
 			want:  `\x1b[31mred\x1b[0m\nsecond`,
 		},
-		{
-			// unmask is a literal-bytes escape hatch: no masking AND no
-			// escaping, so scripts capture the exact value.
-			name:   "unmask returns literal bytes without escaping",
-			value:  "line1\nline2",
-			unmask: true,
-			want:   "line1\nline2",
-		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := maskEnvValue(tc.value, tc.sensitive, tc.unmask)
+			got := maskEnvValue(tc.value, tc.sensitive)
 			if got != tc.want {
-				t.Errorf("maskEnvValue(%q, sensitive=%v, unmask=%v) = %q, want %q",
-					tc.value, tc.sensitive, tc.unmask, got, tc.want)
+				t.Errorf("maskEnvValue(%q, sensitive=%v) = %q, want %q",
+					tc.value, tc.sensitive, got, tc.want)
 			}
 		})
 	}
@@ -176,8 +153,8 @@ func TestMaskEnvValue(t *testing.T) {
 // value[:1]+Repeat("*") and value[:2]+dots behaviors that leaked the first
 // character(s) and/or exact length of a sensitive value.
 func TestMaskEnvValueRedactionHidesLengthAndFirstChar(t *testing.T) {
-	short := maskEnvValue("ab", true, false)
-	long := maskEnvValue("a-very-long-secret-value-here", true, false)
+	short := maskEnvValue("ab", true)
+	long := maskEnvValue("a-very-long-secret-value-here", true)
 	if short != long {
 		t.Errorf("redaction width leaks length: short=%q long=%q", short, long)
 	}

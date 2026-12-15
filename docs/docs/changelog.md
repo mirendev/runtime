@@ -12,7 +12,13 @@ All notable changes to Miren Runtime will be documented in this file.
 *main*
 
 **Upgrade Notes**
+- **Dockerfile builds no longer get sensitive env vars as build args** - A build arg is saved in the image's layers and cache, so sensitive env vars now reach a build only as secrets. A Dockerfile `ARG` named after one is empty, and the build prints a warning with the line to use instead: `RUN --mount=type=secret,id=NAME,env=NAME`. Automatic language builds need no changes. See [Sensitive env vars during a build](./secrets.md#sensitive-env-vars-during-a-build).
+- **`miren env get --unmask` is gone** - Sensitive values are now stored as secrets, and secrets are write-only. Passing `--unmask` fails with an explanation. To change a value, set it again with `miren env set -s`.
+- **Rotate credentials that sat in plaintext** - Older app versions keep their sensitive values inline until they are pruned, and so do etcd snapshots taken before this upgrade. If that matters for a credential, rotate it after upgrading. A deploy's own workflow record (its saga) also holds the sensitive values it was given until saga retention removes it, including deploys after this upgrade. That's being fixed separately.
 - **Commands that forward SIGTERM themselves can drop the trap** - If a `command` works around the shell with its own forwarding trap, such as `trap 'kill $child' TERM; app & child=$!; wait`, the app now gets SIGTERM twice: once from the trap and once from Miren. Remove the trap. ([#1451](https://github.com/mirendev/runtime/pull/1451))
+
+**Features**
+- **Safer sensitive env vars** - A sensitive env var, set with `-s` or `sensitive = true` in `app.toml`, is now stored as a secret that belongs to its app, encrypted at rest, instead of sitting in the app's config in plaintext. Builds get it as a secret rather than a build arg, so it never lands in an image layer. Existing apps switch over the next time they deploy or change their env. See [Sensitive env vars are stored as secrets](./secrets.md#sensitive-env-vars-are-stored-as-secrets).
 
 **Bug Fixes**
 - **Apps behind a shell get SIGTERM on stop** - Miren runs a `command` as `/bin/sh -c`, and on Debian-based images that shell is dash, which stays at PID 1 and drops SIGTERM. Apps never heard about shutdowns and were killed when `shutdown_timeout` ran out. That included the valkey and memcached addons, so stopping a valkey addon skipped its final snapshot and could lose up to a minute of writes. Miren now passes SIGTERM on to the shell's direct children. ([#1451](https://github.com/mirendev/runtime/pull/1451))

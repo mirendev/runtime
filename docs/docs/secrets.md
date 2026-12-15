@@ -8,18 +8,18 @@ import CliCommand from '@site/src/components/CliCommand';
 
 # Secrets
 
-For a real credential, `miren env set -s` is not enough: it masks the value in output, but the value itself still sits in your config. A secret is the alternative — a credential Miren holds **encrypted**, that your app config **points at** rather than contains.
+A secret is a credential Miren holds **encrypted**, that your app config **points at** rather than contains. There are two ways to get one. Mark an env var sensitive, with `miren env set -s` or `sensitive = true` in `app.toml`, and Miren stores it as a secret that [belongs to that app](#sensitive-env-vars-are-stored-as-secrets). Or store a secret yourself with `miren secret set` and reference it from every app that needs it.
 
-| | `miren env set -s KEY` | `miren secret set` |
+| | `miren env set -s KEY` | `miren secret set` and a reference |
 |---|---|---|
-| Stored | plaintext in the cluster store | encrypted at rest |
-| In CLI output | masked | never present — only the reference is |
-| Rotation | edit the variable on each app | rotate once, apps re-pin |
-| History | none | immutable versions you can roll back to |
+| Stored | encrypted at rest | encrypted at rest |
+| In CLI output | never present, only the reference is | never present, only the reference is |
+| Used by | the one app that set it | any app that references it |
+| Rotation | set the variable again | rotate once, apps re-pin |
 
-Use `-s` for values that are merely noisy in a terminal. Use a secret for anything that would matter if it leaked.
+Use `-s` for a credential one app needs. Use a secret of your own when several apps share a credential, or when you want to rotate it in one place.
 
-Miren decrypts a secret only into memory, never back to the cluster store in the clear. This happens at two points by default: when a deploy resolves your reference to a concrete version, and when the container that needs the value is created. A Dockerfile build can add a third — the value is decrypted into the builder's memory for a single build step (see [Using a secret at build time](#using-a-secret-at-build-time)), which BuildKit keeps out of the image unless your own build command copies or prints it.
+Miren decrypts a secret only into memory, never back to the cluster store in the clear. This happens at two points by default: when a deploy resolves your reference to a concrete version, and when the container that needs the value is created. A build can add a third, for a [build secret](#using-a-secret-at-build-time) or a [sensitive env var](#sensitive-env-vars-during-a-build): the value is decrypted into the builder's memory for the steps that use it, which BuildKit keeps out of the image unless your own build command copies or prints it.
 
 ## Storing a secret
 
@@ -86,6 +86,29 @@ DATABASE_POOL    10                                 manual
 
 Note the asymmetry: `backend` is optional on the command line but **required** in `app.toml`, where a `ref` without one is rejected rather than assumed. A reference cannot be combined with a value — set one or the other.
 
+## Sensitive env vars are stored as secrets
+
+You don't have to create a secret yourself to get one. A sensitive env var, set with `miren env set -s`, `miren deploy -s`, or `sensitive = true` in `app.toml`, is stored as a secret that [belongs to its app](#secrets-that-belong-to-an-app), and the app's config keeps only a reference to it:
+
+<CliCommand context="client">
+
+```miren
+miren env set -s DATABASE_PASSWORD
+```
+
+</CliCommand>
+
+```text
+NAME                VALUE                                     SOURCE
+DATABASE_PASSWORD   → cluster:shop/DATABASE_PASSWORD@k2T      manual
+```
+
+The secret lives at `<app>/<KEY>`, `<app>/<service>/<KEY>` for a variable scoped to one service, or `<app>/tasks/<task>/<KEY>` for one scoped to a task. A name a secret path can't hold as is, such as `_API_TOKEN` or `spring.datasource.password`, is spelled out behind an `x-` prefix instead, so `spring.datasource.password` lives at `<app>/x-spring_2Edatasource_2Epassword`. Setting the variable again stores a new version of the secret, and setting the same value again reuses the current one. Your app reads `DATABASE_PASSWORD` the same way it always has.
+
+Secrets are write-only, so nothing in the CLI shows a sensitive value once it is set. To change one, set it again.
+
+An existing app's sensitive values move into secrets the next time any version of it is created, by a deploy or an env change. Versions created before that still hold the old values inline until they are pruned, and so do etcd snapshots taken before the upgrade. If that matters for a credential, rotate it. A deploy's workflow record (its saga) also holds the sensitive values that deploy was given, until saga retention removes the record.
+
 ## Using a secret at build time
 
 An `[[env]]` reference reaches your app at runtime, not during the build. A build sometimes needs a credential of its own: a token for a private package registry, or for a private Git repository your app depends on. For those, declare a build secret under `[build]` in `app.toml`.
@@ -122,7 +145,18 @@ RUN --mount=type=secret,id=npm_token \
 
 ### How build secrets are kept out of the image
 
-The credential is resolved to plaintext only in the builder's memory, handed to BuildKit over the build session, and mounted into the steps that ask for it. It never becomes a build argument, and BuildKit never writes it to the build log or an image layer on its own, so it is not visible in `docker history` or to anyone who later pulls the image. This is the difference from an inline value passed with `-e` or `--sensitive`, which is masked in CLI output but does end up baked into the image.
+The credential is resolved to plaintext only in the builder's memory, handed to BuildKit over the build session, and mounted into the steps that ask for it. It never becomes a build argument, and BuildKit never writes it to the build log or an image layer on its own, so it is not visible in `docker history` or to anyone who later pulls the image. A plain variable set with `-e` is different: it is passed to the build as a build argument, which does end up in the image.
+
+### Sensitive env vars during a build
+
+Sensitive env vars reach a build the same way build secrets do, never as build arguments. This covers the values Miren stores for you; a secret you reference yourself with `[[env]]` or `--ref` stays out of the build, so declare a build secret for that. An automatic language build exposes each one in the environment of the steps that see your other variables, such as asset precompilation and `onbuild` commands. A Dockerfile build gets each one as a secret named after the variable, which a `RUN` step can read into its environment:
+
+```dockerfile
+RUN --mount=type=secret,id=DATABASE_PASSWORD,env=DATABASE_PASSWORD \
+    bin/rails assets:precompile
+```
+
+A Dockerfile `ARG` with the name of a sensitive variable is empty, and the build prints a warning that shows the `RUN --mount` line to use instead.
 
 :::warning[Read the secret, don't print it]
 BuildKit keeps the value out of layers and out of its own logs, but it cannot stop a command from leaking it. If a Dockerfile copies it into an `ENV`, or anything writes it to a file a later layer keeps or prints it to the build log (an `echo`, a `set -x`, a verbose tool, an install script in one of your dependencies), the value ends up in the image or the log.
@@ -222,10 +256,6 @@ A secret that belongs to an app is kept to that app in two ways:
 - **Only callers allowed to act on that app can reach it.** Secret commands check the caller's access to the owning app as well as to the secret store, so a caller limited to some apps does not see or touch the secrets of the others.
 
 Deleting an app deletes the secrets that belong to it, along with all their versions. Nothing can recover them, and creating a new app with the same name does not bring them back.
-
-:::note[Distributed runners during an upgrade]
-A secret that belongs to an app is handed only to runners that know which app each sandbox belongs to. The server upgrades first and then upgrades its distributed runners one at a time, so for a few minutes some runners may still be on the older version. Those runners cannot start a sandbox that uses an owned secret until they are upgraded too. Wait for the upgrade to finish before giving secrets an app.
-:::
 
 ## How it is stored
 

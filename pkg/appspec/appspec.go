@@ -314,7 +314,7 @@ func Build(log *slog.Logger, opts Options) (*compute_v1alpha.SandboxSpec, error)
 			if t.Name == opts.Task {
 				for _, x := range t.Env {
 					if !IsSystemEnvVar(x.Key) {
-						envMap[x.Key] = x.Value
+						envMap[x.Key] = secret.EnvValue(x.Backend, x.Value)
 					}
 				}
 				break
