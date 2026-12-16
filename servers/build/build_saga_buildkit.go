@@ -193,7 +193,8 @@ func (b *Builder) runBuildkitBuild(
 
 	bk := &Buildkit{Client: bkc, Log: b.Log, WorkloadIssuer: b.WorkloadIssuer}
 
-	buildEnvVars := computeBuildEnvVars(in.ExistingConfig.Variables, in.AppConfig, in.CLIEnvVars)
+	buildEnvVars, sensitiveVars := computeBuildEnvVars(in.ExistingConfig.Variables, in.AppConfig, in.CLIEnvVars,
+		strings.TrimPrefix(string(in.AppID), "app/"))
 	if len(buildEnvVars) > 0 {
 		b.Log.Info("injecting env vars into build", "count", len(buildEnvVars))
 	}
@@ -203,6 +204,20 @@ func (b *Builder) runBuildkitBuild(
 		b.Log.Error("failed to resolve build secrets", "error", err)
 		status.SendError("Failed to resolve build secrets: %v", err)
 		return nil, "", "", err
+	}
+
+	sensitiveValues, err := b.resolveSensitiveBuildEnv(ctx, sensitiveVars, in.AppID)
+	if err != nil {
+		b.Log.Error("failed to resolve sensitive env vars for the build", "error", err)
+		status.SendError("Failed to resolve sensitive env vars for the build: %v", err)
+		return nil, "", "", err
+	}
+	envSecrets, buildSecrets := mergeSensitiveIntoBuildSecrets(sensitiveValues, buildSecrets)
+	if in.BuildStack.Stack == "dockerfile" {
+		for _, w := range dockerfileSensitiveArgWarnings(in.SourceDir, in.BuildStack.Input, sensitiveValues) {
+			b.Log.Warn("dockerfile declares an ARG for a sensitive env var", "app", in.AppName, "detail", w)
+			status.SendMessage(w)
+		}
 	}
 	if len(buildSecrets) > 0 {
 		b.Log.Info("injecting secrets into build", "count", len(buildSecrets))
@@ -223,6 +238,7 @@ func (b *Builder) runBuildkitBuild(
 	stack := in.BuildStack
 	stack.EnvVars = buildEnvVars
 	stack.Secrets = stackbuildSecrets(in.AppConfig)
+	stack.EnvSecrets = envSecrets
 
 	tos = append(tos, WithPhaseUpdates(func(ctx context.Context, phase string) {
 		status.SendPhase(ctx, phase)

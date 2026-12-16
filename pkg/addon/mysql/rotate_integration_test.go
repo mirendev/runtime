@@ -37,7 +37,8 @@ func mysqlIntegrationClients(t *testing.T) (context.Context, *addon.ProviderFram
 		t.Skip("skipping integration test: loop devices not available:", err)
 	}
 
-	require.NoError(t, testserver.TestServer(t))
+	srv, err := testserver.TestServer(t)
+	require.NoError(t, err)
 
 	// Wait for the system to stabilize (coordinator, runner, controllers).
 	time.Sleep(5 * time.Second)
@@ -48,7 +49,7 @@ func mysqlIntegrationClients(t *testing.T) (context.Context, *addon.ProviderFram
 	rs, err := rpc.NewState(ctx, rpc.WithSkipVerify)
 	require.NoError(t, err)
 
-	client, err := rs.Connect("localhost:8443", "entities")
+	client, err := rs.Connect(srv.Address, "entities")
 	require.NoError(t, err)
 
 	eac := entityserver_v1alpha.NewEntityAccessClient(client)

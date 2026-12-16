@@ -856,6 +856,22 @@ func (a *localActivator) registerVersionPoolLocked(
 	}
 }
 
+// setCachedDesiredLocked records a successful DesiredInstances patch in the
+// cache and returns the updated pool. Cached pools are handed to callers that
+// read them without a.mu, so it publishes a copy instead of writing the shared
+// pool in place. The caller must hold a.mu for writing.
+func (a *localActivator) setCachedDesiredLocked(state *poolState, desired, revision int64) *compute_v1alpha.SandboxPool {
+	old := state.pool
+	updated := *old
+	updated.DesiredInstances = desired
+	state.pool = &updated
+	state.revision = revision
+	if ps, ok := a.poolSandboxes[old.ID]; ok && ps.pool == old {
+		ps.pool = &updated
+	}
+	return &updated
+}
+
 // appDisabled reports whether the app is disabled. A lookup failure reads as
 // not disabled, leaving the request to the normal capacity path.
 func (a *localActivator) appDisabled(ctx context.Context, appID entity.Id) bool {
@@ -914,8 +930,15 @@ func (a *localActivator) requestPoolCapacityTo(ctx context.Context, ver *core_v1
 poolLoop:
 	for {
 		// Check if pool exists or is being created (read lock)
+		// Other callers replace state.pool under a.mu, so read it only while
+		// holding the lock and use the snapshot after releasing it. Cached pools
+		// are never mutated in place (see setCachedDesiredLocked).
 		a.mu.RLock()
 		state, exists := a.pools[key]
+		var pool *compute_v1alpha.SandboxPool
+		if exists {
+			pool = state.pool
+		}
 		a.mu.RUnlock()
 
 		if exists {
@@ -937,7 +960,7 @@ poolLoop:
 				continue
 			}
 
-			if ver.EphemeralLabel != "" && len(state.pool.SandboxSpec.Volume) > 0 {
+			if ver.EphemeralLabel != "" && len(pool.SandboxSpec.Volume) > 0 {
 				return nil, ephemeralx.ErrDisksUnsupported
 			}
 
@@ -948,15 +971,15 @@ poolLoop:
 			// never resolve its sandbox (MIR-1198). Seeding here also self-heals
 			// pools created before this fix shipped, on the next lease request.
 			a.mu.Lock()
-			a.registerVersionPoolLocked(key, ver, state.pool, service, strategy)
+			a.registerVersionPoolLocked(key, ver, pool, service, strategy)
 			a.mu.Unlock()
 
 			// Check if pool is in crash cooldown before attempting to increment
-			if !state.pool.CooldownUntil.IsZero() && time.Now().Before(state.pool.CooldownUntil) {
-				return state.pool, fmt.Errorf("%w until %s (consecutive crashes: %d)",
+			if !pool.CooldownUntil.IsZero() && time.Now().Before(pool.CooldownUntil) {
+				return pool, fmt.Errorf("%w until %s (consecutive crashes: %d)",
 					ErrCrashCooldown,
-					state.pool.CooldownUntil.Format(time.RFC3339),
-					state.pool.ConsecutiveCrashCount)
+					pool.CooldownUntil.Format(time.RFC3339),
+					pool.ConsecutiveCrashCount)
 			}
 
 			// Update existing pool - increment DesiredInstances with optimistic concurrency control
@@ -971,8 +994,9 @@ poolLoop:
 			poolDeleted := false
 			for attempt := range maxRetries {
 				a.mu.Lock()
-				if state.pool.DesiredInstances >= maxInstances {
-					poolIDForMaxCheck := state.pool.ID
+				pool = state.pool
+				if pool.DesiredInstances >= maxInstances {
+					poolIDForMaxCheck := pool.ID
 					a.mu.Unlock()
 
 					// Cache says we're at max, but it may be stale. Re-read from entity store
@@ -995,7 +1019,7 @@ poolLoop:
 							"max_size", maxInstances,
 							"error", getErr)
 						// Caller will poll waitForSandbox for an existing sandbox.
-						return state.pool, nil
+						return pool, nil
 					}
 
 					var freshPool compute_v1alpha.SandboxPool
@@ -1027,17 +1051,17 @@ poolLoop:
 				}
 
 				// Check if we've already reached our target (another goroutine may have incremented)
-				if state.pool.DesiredInstances >= newDesired {
+				if pool.DesiredInstances >= newDesired {
 					a.mu.Unlock()
 					a.log.Debug("pool capacity already at or above target, no increment needed",
-						"pool", state.pool.ID,
-						"current_desired", state.pool.DesiredInstances,
+						"pool", pool.ID,
+						"current_desired", pool.DesiredInstances,
 						"target_desired", newDesired)
-					return state.pool, nil
+					return pool, nil
 				}
 
 				currentRevision := state.revision
-				poolID := state.pool.ID
+				poolID := pool.ID
 				a.mu.Unlock()
 
 				// Build attrs for Patch
@@ -1112,12 +1136,11 @@ poolLoop:
 
 				// Success - update cache with new state
 				a.mu.Lock()
-				state.pool.DesiredInstances = newDesired
-				state.revision = patchRes.Revision()
+				pool = a.setCachedDesiredLocked(state, newDesired, patchRes.Revision())
 				a.mu.Unlock()
 
 				a.log.Info("incremented pool capacity", "pool", poolID, "desired_instances", newDesired, "revision", patchRes.Revision())
-				return state.pool, nil
+				return pool, nil
 			}
 
 			// Check if we broke out because pool was deleted
@@ -1279,9 +1302,8 @@ poolLoop:
 
 			// Success - update cache
 			a.mu.Lock()
-			if state, ok := a.pools[key]; ok {
-				state.pool.DesiredInstances = newDesired
-				state.revision = patchRes.Revision()
+			if state, ok := a.pools[key]; ok && state.pool != nil {
+				foundPool = a.setCachedDesiredLocked(state, newDesired, patchRes.Revision())
 			}
 			a.mu.Unlock()
 

@@ -36,7 +36,8 @@ func TestRabbitMQ_Rotation_Integration(t *testing.T) {
 		t.Skip("skipping integration test: loop devices not available:", err)
 	}
 
-	require.NoError(t, testserver.TestServer(t))
+	srv, err := testserver.TestServer(t)
+	require.NoError(t, err)
 	time.Sleep(5 * time.Second)
 
 	ctx := t.Context()
@@ -45,7 +46,7 @@ func TestRabbitMQ_Rotation_Integration(t *testing.T) {
 	rs, err := rpc.NewState(ctx, rpc.WithSkipVerify)
 	require.NoError(t, err)
 
-	client, err := rs.Connect("localhost:8443", "entities")
+	client, err := rs.Connect(srv.Address, "entities")
 	require.NoError(t, err)
 
 	eac := entityserver_v1alpha.NewEntityAccessClient(client)
@@ -55,7 +56,7 @@ func TestRabbitMQ_Rotation_Integration(t *testing.T) {
 	// RabbitMQ rotation runs rabbitmqctl inside the container, so the framework
 	// needs an exec client (the coordinator wires this at startup; here we do it
 	// by hand against the same exec service).
-	execConn, err := rs.Connect("localhost:8443", "dev.miren.runtime/exec")
+	execConn, err := rs.Connect(srv.Address, "dev.miren.runtime/exec")
 	require.NoError(t, err)
 	fw.Exec = exec_v1alpha.NewSandboxExecClient(execConn)
 
