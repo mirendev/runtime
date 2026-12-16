@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,9 +239,11 @@ func TestVictoriaMetricsWriter_MetricSanitization(t *testing.T) {
 
 func TestVictoriaMetricsWriter_FlushBehavior(t *testing.T) {
 	t.Run("automatically flushes when buffer reaches 1000 points", func(t *testing.T) {
-		flushCount := 0
+		// The handler runs on the server's goroutine while the test reads the
+		// count, so it must be atomic.
+		var flushCount atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			flushCount++
+			flushCount.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		defer server.Close()
@@ -260,10 +263,9 @@ func TestVictoriaMetricsWriter_FlushBehavior(t *testing.T) {
 			require.NoError(t, err)
 		}
 
-		// Wait for async flush
-		time.Sleep(500 * time.Millisecond)
-
-		assert.Equal(t, 1, flushCount, "should have flushed once after 1000 points")
+		require.Eventually(t, func() bool { return flushCount.Load() >= 1 },
+			5*time.Second, 10*time.Millisecond, "should flush after 1000 points")
+		assert.Equal(t, int32(1), flushCount.Load(), "should have flushed once after 1000 points")
 	})
 
 	t.Run("periodically flushes every 5 seconds", func(t *testing.T) {
@@ -303,9 +305,9 @@ func TestVictoriaMetricsWriter_FlushBehavior(t *testing.T) {
 	})
 
 	t.Run("manual flush works", func(t *testing.T) {
-		flushCount := 0
+		var flushCount atomic.Int32
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			flushCount++
+			flushCount.Add(1)
 			w.WriteHeader(http.StatusNoContent)
 		}))
 		defer server.Close()
@@ -326,7 +328,7 @@ func TestVictoriaMetricsWriter_FlushBehavior(t *testing.T) {
 		// Manual flush
 		writer.flush()
 
-		assert.Equal(t, 1, flushCount)
+		assert.Equal(t, int32(1), flushCount.Load())
 	})
 
 	t.Run("flush does nothing with empty buffer", func(t *testing.T) {
