@@ -235,6 +235,31 @@ components:
         shutdown_timeout:
           type: string
           doc: Time to wait for graceful shutdown before force-killing (e.g. 10s, 30s)
+        secret:
+          type: component
+          doc: >-
+            A secret the container receives, named by reference and resolved in
+            memory when the container starts. Kept apart from env so that env
+            only ever holds literals.
+          many: true
+          attrs:
+            backend:
+              type: string
+              doc: Secret backend instance that holds the secret
+              required: true
+            ref:
+              type: string
+              doc: Reference to the secret within the backend, including a concrete version
+              required: true
+            env:
+              type: string
+              doc: Environment variable the resolved value is projected into
+        secrets_typed:
+          type: bool
+          doc: >-
+            Set when secrets arrive only through the secret field. A runner that
+            sees it treats every env value as a literal and never resolves a
+            secret reference written into env.
 
 kinds:
   sandbox:

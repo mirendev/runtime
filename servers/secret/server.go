@@ -412,10 +412,21 @@ func (s *Server) Resolve(ctx context.Context, state *secret_v1alpha.SecretsResol
 
 	// Plaintext of an owned secret leaves the coordinator only for a request
 	// that names the app it is for, and only when that is the owner. Runners
-	// name the sandbox's app; one that predates ownership names none and so
-	// is refused, rather than handed a value it would not know to keep from
-	// another app's sandbox.
-	if val.Owner != "" && args.AppId() != val.Owner {
+	// name the sandbox's app.
+	//
+	// A runner from before ownership names none, and is still let through for
+	// this release so that sensitive values, which are now stored as secrets
+	// the app owns, keep reaching sandboxes on runners not yet upgraded. That
+	// loosens nothing real: an unbound caller chooses its own app_id, so it
+	// could already name the owner. What keeps an app from another app's
+	// secret is secret.Pin, which refuses the reference when the config is
+	// written.
+	//
+	// TODO(MIR-2144): refuse an empty app_id again in the next release, once
+	// every runner sends one.
+	if val.Owner != "" && args.AppId() == "" && !narrowed(ctx) {
+		s.log.Debug("resolving an owned secret for a runner that names no app", "ref", ref)
+	} else if val.Owner != "" && args.AppId() != val.Owner {
 		if args.AppId() == "" {
 			return fmt.Errorf("%w: secret %s belongs to an app, so resolving it requires app_id; a runner older than this server sends none", rpc.ErrUnauthorized, ref)
 		}

@@ -10,8 +10,8 @@ import (
 	"miren.dev/runtime/pkg/secret"
 )
 
-// SecretReferences collects every backend-sourced variable in a config, both
-// the shared ones and the per-service ones.
+// SecretReferences collects every backend-sourced variable in a config: the
+// shared ones, the per-service ones and the per-task ones.
 func SecretReferences(spec *core_v1alpha.ConfigSpec) []secret.Reference {
 	var refs []secret.Reference
 
@@ -36,6 +36,20 @@ func SecretReferences(spec *core_v1alpha.ConfigSpec) []secret.Reference {
 				Ref:     e.Value,
 				Key:     e.Key,
 				Service: svc.Name,
+			})
+		}
+	}
+
+	for _, task := range spec.Tasks {
+		for _, e := range task.Env {
+			if e.Backend == "" {
+				continue
+			}
+			refs = append(refs, secret.Reference{
+				Backend: e.Backend,
+				Ref:     e.Value,
+				Key:     e.Key,
+				Task:    task.Name,
 			})
 		}
 	}
@@ -75,6 +89,9 @@ func PinSecrets(ctx context.Context, resolver secret.Resolver, spec *core_v1alph
 	if err := rejectLiteralsPosingAsReferences(spec); err != nil {
 		return err
 	}
+	if err := sealSensitive(ctx, resolver, spec, app); err != nil {
+		return err
+	}
 
 	refs := SecretReferences(spec)
 	if len(refs) == 0 {
@@ -106,6 +123,16 @@ func PinSecrets(ctx context.Context, resolver secret.Resolver, spec *core_v1alph
 				continue
 			}
 			spec.Services[s].Env[e].Value = pinned[next]
+			next++
+		}
+	}
+
+	for t := range spec.Tasks {
+		for e := range spec.Tasks[t].Env {
+			if spec.Tasks[t].Env[e].Backend == "" {
+				continue
+			}
+			spec.Tasks[t].Env[e].Value = pinned[next]
 			next++
 		}
 	}
@@ -170,14 +197,88 @@ func rejectLiteralsPosingAsReferences(spec *core_v1alpha.ConfigSpec) error {
 		}
 	}
 
-	// Task env has no backend field at all, so a value with the scheme there
-	// can only be a literal posing as a reference.
 	for _, task := range spec.Tasks {
 		for _, e := range task.Env {
-			if strings.HasPrefix(e.Value, secret.SentinelScheme) {
-				return fmt.Errorf("variable %s of task %s starts with %s, which is reserved for secret references",
+			if e.Backend == "" && strings.HasPrefix(e.Value, secret.SentinelScheme) {
+				return fmt.Errorf("variable %s of task %s has no backend but its value starts with %s, which is reserved for secret references",
 					e.Key, task.Name, secret.SentinelScheme)
 			}
+		}
+	}
+
+	return nil
+}
+
+// sealSensitive stores every inline sensitive value in the config as a secret
+// its app owns, and replaces the value with a reference to it.
+//
+// It runs over the whole config, not just what the caller changed, so an
+// existing app's sensitive values move out of the config the next time any
+// version of it is minted. Rewriting old versions is deliberately not
+// attempted: they age out with retention.
+//
+// It does nothing unless resolver is a secret.Sealer, which only the
+// coordinator provides.
+func sealSensitive(ctx context.Context, resolver secret.Resolver, spec *core_v1alpha.ConfigSpec, app entity.Id) error {
+	sealer, ok := resolver.(secret.Sealer)
+	if !ok {
+		return nil
+	}
+
+	appName := strings.TrimPrefix(string(app), "app/")
+	if appName == "" || appName == string(app) {
+		return fmt.Errorf("cannot store sensitive values for %q: not an app id", app)
+	}
+
+	seal := func(path, what, value string) (string, string, error) {
+		backend, ref, err := sealer.Seal(ctx, string(app), path, []byte(value))
+		if err != nil {
+			return "", "", fmt.Errorf("storing sensitive %s as a secret: %w", what, err)
+		}
+		return backend, ref, nil
+	}
+
+	for i := range spec.Variables {
+		v := &spec.Variables[i]
+		if !v.Sensitive || v.Backend != "" || v.Value == "" {
+			continue
+		}
+		backend, ref, err := seal(secret.SealPath(appName, "", v.Key), "variable "+v.Key, v.Value)
+		if err != nil {
+			return err
+		}
+		v.Backend, v.Value = backend, ref
+	}
+
+	for s := range spec.Services {
+		svc := &spec.Services[s]
+		for e := range svc.Env {
+			v := &svc.Env[e]
+			if !v.Sensitive || v.Backend != "" || v.Value == "" {
+				continue
+			}
+			backend, ref, err := seal(secret.SealPath(appName, svc.Name, v.Key),
+				"variable "+v.Key+" of service "+svc.Name, v.Value)
+			if err != nil {
+				return err
+			}
+			v.Backend, v.Value = backend, ref
+		}
+	}
+
+	for t := range spec.Tasks {
+		task := &spec.Tasks[t]
+		for e := range task.Env {
+			v := &task.Env[e]
+			if !v.Sensitive || v.Backend != "" || v.Value == "" {
+				continue
+			}
+			backend, ref, err := seal(secret.TaskSealPath(appName, task.Name, v.Key),
+				"variable "+v.Key+" of task "+task.Name, v.Value)
+			if err != nil {
+				return err
+			}
+			v.Backend, v.Value = backend, ref
 		}
 	}
 

@@ -482,10 +482,6 @@ miren deployment create --format jsonl | jq -c 'select(.event == "build_step")'
 			Name: "Get a variable value",
 			Body: "miren env get DATABASE_URL",
 		}),
-		WithExample(mflags.Example{
-			Name: "Reveal a sensitive variable",
-			Body: "miren env get SECRET_KEY --unmask",
-		}),
 	))
 	d.Dispatch("env list", Infer("env list", "List all environment variables", EnvList,
 		WithExample(mflags.Example{

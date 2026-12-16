@@ -46,7 +46,7 @@ func TestPostgreSQL_Integration(t *testing.T) {
 		t.Skip("skipping integration test: loop devices not available:", err)
 	}
 
-	err := testserver.TestServer(t)
+	srv, err := testserver.TestServer(t)
 	require.NoError(t, err)
 
 	// Wait for system to stabilize (coordinator, runner, controllers)
@@ -58,13 +58,13 @@ func TestPostgreSQL_Integration(t *testing.T) {
 	rs, err := rpc.NewState(ctx, rpc.WithSkipVerify)
 	require.NoError(t, err)
 
-	client, err := rs.Connect("localhost:8443", "entities")
+	client, err := rs.Connect(srv.Address, "entities")
 	require.NoError(t, err)
 
 	eac := entityserver_v1alpha.NewEntityAccessClient(client)
 	ec := entityserver.NewClient(log, eac)
 	fw := addon.NewProviderFramework(log, ec, eac, saga.NewMemoryStorage())
-	execConn, err := rs.Connect("localhost:8443", "dev.miren.runtime/exec")
+	execConn, err := rs.Connect(srv.Address, "dev.miren.runtime/exec")
 	require.NoError(t, err)
 	fw.Exec = exec_v1alpha.NewSandboxExecClient(execConn)
 

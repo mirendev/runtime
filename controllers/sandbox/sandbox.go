@@ -2562,7 +2562,7 @@ func (c *SandboxController) buildSubContainerSpec(
 	// A failure stops the container from starting. An app handed a reference
 	// where its credential belongs does not fail in a way anyone can read — it
 	// fails much later, inside whatever the credential was for.
-	envVars, err := secret.MaterializeEnv(ctx, c.Secrets, co.Env, func(ctx context.Context) (string, error) {
+	envVars, err := secret.MaterializeContainerEnv(ctx, c.Secrets, containerEnv(co), func(ctx context.Context) (string, error) {
 		return c.sandboxAppID(ctx, sb)
 	})
 	if err != nil {
@@ -3670,6 +3670,16 @@ func sandboxService(meta entity.AttrGetter) string {
 	md.Decode(meta)
 	service, _ := md.Labels.Get("service")
 	return service
+}
+
+// containerEnv reads a container's environment, and the secrets projected into
+// it, out of its spec.
+func containerEnv(co *compute.SandboxSpecContainer) secret.ContainerEnv {
+	ce := secret.ContainerEnv{Env: co.Env, Typed: co.SecretsTyped}
+	for _, s := range co.Secret {
+		ce.Secrets = append(ce.Secrets, secret.EnvSecret{Key: s.Env, Backend: s.Backend, Ref: s.Ref})
+	}
+	return ce
 }
 
 // sandboxAppID returns the id of the app a sandbox belongs to, through its app
