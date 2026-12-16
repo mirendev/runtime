@@ -2,6 +2,7 @@ package units
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -187,7 +188,12 @@ func ParseData(str string) (Data, error) {
 				return nil, errors.Wrapf(err, "parsing size")
 			}
 
-			return Bytes(base * int64(factor)), nil
+			f := int64(factor)
+			if base > math.MaxInt64/f || base < math.MinInt64/f {
+				return nil, errors.Errorf("data size %q overflows int64", str)
+			}
+
+			return Bytes(base * f), nil
 		}
 	}
 
