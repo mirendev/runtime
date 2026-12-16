@@ -34,8 +34,8 @@ func newColdBoot(t *testing.T) *coldBoot {
 		clock:  time.Now(),
 	}
 	cb.manager = NewManager(testutils.TestLogger(t), server.EAC)
-	cb.manager.tiers.startedAt = cb.clock
-	cb.manager.tiers.now = func() time.Time { return cb.clock }
+	cb.manager.startup.startedAt = cb.clock
+	cb.manager.startup.now = func() time.Time { return cb.clock }
 	return cb
 }
 
@@ -53,11 +53,10 @@ func (cb *coldBoot) addonPool(name string) *compute_v1alpha.SandboxPool {
 	})
 }
 
-func (cb *coldBoot) appPool(name, tier string) *compute_v1alpha.SandboxPool {
+func (cb *coldBoot) appPool(name string) *compute_v1alpha.SandboxPool {
 	return cb.pool(name, &compute_v1alpha.SandboxPool{
 		Service:          "web",
 		DesiredInstances: 1,
-		StartupTier:      tier,
 		SandboxSpec: compute_v1alpha.SandboxSpec{
 			Version:      entity.Id("ver-" + name),
 			LogAttribute: types.LabelSet("miren.stage", "app-run"),
@@ -111,14 +110,14 @@ func (cb *coldBoot) pending(pool *compute_v1alpha.SandboxPool) int {
 // slots.
 func TestColdBootStartsAddonsBeforeApps(t *testing.T) {
 	cb := newColdBoot(t)
-	app := cb.appPool("blog", "")
+	app := cb.appPool("blog")
 	db := cb.addonPool("pg-shared")
 
 	cb.reconcile(app)
-	assert.Zero(t, cb.pending(app), "app must wait while its addon tier has nothing running, despite the pool's stale ready count")
+	assert.Zero(t, cb.pending(app), "app must wait while its addon has nothing running, despite the pool's stale ready count")
 
 	cb.reconcile(db)
-	assert.Equal(t, 1, cb.pending(db), "addon tier starts immediately")
+	assert.Equal(t, 1, cb.pending(db), "addons start immediately")
 
 	cb.advance(10 * time.Second)
 	cb.reconcile(app)
@@ -127,54 +126,30 @@ func TestColdBootStartsAddonsBeforeApps(t *testing.T) {
 	cb.markRunning(db)
 	cb.advance(10 * time.Second)
 	cb.reconcile(app)
-	assert.Equal(t, 1, cb.pending(app), "app starts once the addon tier is RUNNING")
-	assert.Empty(t, cb.manager.tiers.waitingSince, "a released pool is no longer tracked")
-}
-
-func TestOperatorTiersOrderApps(t *testing.T) {
-	cb := newColdBoot(t)
-	late := cb.appPool("reports", "6")
-	general := cb.appPool("blog", "")
-	early := cb.appPool("auth", "4")
-
-	cb.reconcile(late)
-	cb.reconcile(general)
-	cb.reconcile(early)
-	assert.Zero(t, cb.pending(late))
-	assert.Zero(t, cb.pending(general))
-	assert.Equal(t, 1, cb.pending(early), "early apps (4) start ahead of the default app tier")
-
-	cb.markRunning(early)
-	cb.reconcile(late)
-	cb.reconcile(general)
-	assert.Zero(t, cb.pending(late), "late stage still waits on general apps")
-	assert.Equal(t, 1, cb.pending(general))
-
-	cb.markRunning(general)
-	cb.reconcile(late)
-	assert.Equal(t, 1, cb.pending(late))
+	assert.Equal(t, 1, cb.pending(app), "app starts once the addon is RUNNING")
+	assert.Empty(t, cb.manager.startup.waitingSince, "a released pool is no longer tracked")
 }
 
 func TestColdBootWaitIsCapped(t *testing.T) {
 	cb := newColdBoot(t)
-	app := cb.appPool("blog", "")
+	app := cb.appPool("blog")
 	db := cb.addonPool("pg-shared")
 	cb.reconcile(db) // boots but never reaches RUNNING
 
 	cb.reconcile(app)
-	cb.advance(StartupTierWaitLimit - time.Second)
+	cb.advance(StartupAddonWaitLimit - time.Second)
 	cb.reconcile(app)
 	assert.Zero(t, cb.pending(app), "still within the wait limit")
 
 	cb.advance(time.Second)
 	cb.reconcile(app)
-	assert.Equal(t, 1, cb.pending(app), "an earlier tier that never comes up must not hold the app forever")
+	assert.Equal(t, 1, cb.pending(app), "an addon that never comes up must not hold the app forever")
 }
 
 func TestStartupOrderingOnlyAppliesToColdPoolsInWindow(t *testing.T) {
 	t.Run("after the startup window", func(t *testing.T) {
 		cb := newColdBoot(t)
-		app := cb.appPool("blog", "")
+		app := cb.appPool("blog")
 		cb.addonPool("pg-shared")
 		cb.advance(StartupOrderWindow + time.Second)
 
@@ -184,7 +159,7 @@ func TestStartupOrderingOnlyAppliesToColdPoolsInWindow(t *testing.T) {
 
 	t.Run("pool already serving", func(t *testing.T) {
 		cb := newColdBoot(t)
-		app := cb.appPool("blog", "")
+		app := cb.appPool("blog")
 		app.DesiredInstances = 2
 		_, err := cb.server.EAC.Patch(cb.ctx, entity.New(
 			entity.Ref(entity.DBId, app.ID),
@@ -198,9 +173,9 @@ func TestStartupOrderingOnlyAppliesToColdPoolsInWindow(t *testing.T) {
 		assert.Equal(t, 2, cb.pending(app), "scaling a live pool is not a cold start")
 	})
 
-	t.Run("earlier tier in crash cooldown", func(t *testing.T) {
+	t.Run("addon in crash cooldown", func(t *testing.T) {
 		cb := newColdBoot(t)
-		app := cb.appPool("blog", "")
+		app := cb.appPool("blog")
 		db := cb.addonPool("pg-shared")
 		_, err := cb.server.EAC.Patch(cb.ctx, entity.New(
 			entity.Ref(entity.DBId, db.ID),
@@ -212,36 +187,17 @@ func TestStartupOrderingOnlyAppliesToColdPoolsInWindow(t *testing.T) {
 		assert.Equal(t, 1, cb.pending(app), "a crash-looping addon is not worth waiting on")
 	})
 
-	t.Run("scaled to zero earlier tier", func(t *testing.T) {
+	t.Run("addon scaled to zero", func(t *testing.T) {
 		cb := newColdBoot(t)
-		app := cb.appPool("blog", "")
-		early := cb.appPool("auth", "4")
+		app := cb.appPool("blog")
+		db := cb.addonPool("pg-shared")
 		_, err := cb.server.EAC.Patch(cb.ctx, entity.New(
-			entity.Ref(entity.DBId, early.ID),
+			entity.Ref(entity.DBId, db.ID),
 			entity.Int64(compute_v1alpha.SandboxPoolDesiredInstancesId, 0),
 		).Attrs(), 0)
 		require.NoError(t, err)
 
 		cb.reconcile(app)
-		assert.Equal(t, 1, cb.pending(app), "an earlier-tier pool that wants nothing is not starting")
+		assert.Equal(t, 1, cb.pending(app), "an addon that wants nothing is not starting")
 	})
-}
-
-func TestStartupTierDefaults(t *testing.T) {
-	addon := compute_v1alpha.SandboxSpec{LogAttribute: types.LabelSet("addon", "postgresql")}
-	for _, tc := range []struct {
-		name string
-		pool compute_v1alpha.SandboxPool
-		want int
-	}{
-		{"addon default", compute_v1alpha.SandboxPool{SandboxSpec: addon}, 3},
-		{"app default", compute_v1alpha.SandboxPool{}, 5},
-		{"explicit zero", compute_v1alpha.SandboxPool{StartupTier: "0"}, 0},
-		{"explicit overrides kind", compute_v1alpha.SandboxPool{SandboxSpec: addon, StartupTier: "6"}, 6},
-		{"out of range falls back", compute_v1alpha.SandboxPool{SandboxSpec: addon, StartupTier: "9"}, 3},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, startupTier(&tc.pool))
-		})
-	}
 }

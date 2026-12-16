@@ -105,13 +105,6 @@ func TestDeploymentLog(t *testing.T) {
 	}
 }
 
-func TestBuildVersionConfigStartupTier(t *testing.T) {
-	zero, four := 0, 4
-	assert.Empty(t, buildVersionConfig(ConfigInputs{AppConfig: &appconfig.AppConfig{}}).StartupTier)
-	assert.Equal(t, "0", buildVersionConfig(ConfigInputs{AppConfig: &appconfig.AppConfig{StartupTier: &zero}}).StartupTier)
-	assert.Equal(t, "4", buildVersionConfig(ConfigInputs{AppConfig: &appconfig.AppConfig{StartupTier: &four}}).StartupTier)
-}
-
 func TestBuildVersionConfigCloneAddons(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
