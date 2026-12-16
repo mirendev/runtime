@@ -112,9 +112,8 @@ func (m *Manager) Reconcile(ctx context.Context, pool *compute_v1alpha.SandboxPo
 	// Check if pool is in cooldown
 	if !pool.CooldownUntil.IsZero() && time.Now().Before(pool.CooldownUntil) {
 		// Check if pool is unreferenced (no versions reference it)
-		// Unreferenced pools should be allowed to scale to 0 even during cooldown.
-		// Addon pools have no version and are never referenced, so leave them be.
-		isUnreferenced := len(pool.ReferencedByVersions) == 0 && pool.SandboxSpec.Version != ""
+		// Unreferenced pools should be allowed to scale to 0 even during cooldown
+		isUnreferenced := len(pool.ReferencedByVersions) == 0
 
 		// Allow one replacement beyond the live count (RUNNING or PENDING).
 		// This preserves siblings after a partial failure (including node loss),
@@ -126,7 +125,11 @@ func (m *Manager) Reconcile(ctx context.Context, pool *compute_v1alpha.SandboxPo
 			targetDesired = max(1, min(pool.DesiredInstances, actual+1))
 		}
 
-		if pool.DesiredInstances != targetDesired {
+		// Addon pools have no version and are never referenced. The addon owns
+		// their desired count, including a deliberate 0 during valkey rotation.
+		isAddon := pool.SandboxSpec.Version == ""
+
+		if !isAddon && pool.DesiredInstances != targetDesired {
 			m.log.Info("resetting DesiredInstances during cooldown",
 				"pool", pool.ID,
 				"old", pool.DesiredInstances,

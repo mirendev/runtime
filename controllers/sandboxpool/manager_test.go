@@ -1490,8 +1490,6 @@ func TestManagerPoolReuse_NoOrphanedSandboxes(t *testing.T) {
 	assert.Equal(t, int64(1), updatedPool.ReadyInstances, "old-version sandbox is RUNNING and ready")
 }
 
-// TestManagerDecommissionedPool_NoCrashDetection verifies that DEAD sandboxes
-// in a decommissioned pool (desired=0, no references) don't trigger crash detection.
 // TestCooldownKeepsAddonPoolDesired tests that crash cooldown scales an app
 // pool left behind by a deploy to zero, but leaves an addon pool's desired
 // count alone. Addon pools have no version and nothing would scale them back.
@@ -1501,10 +1499,10 @@ func TestCooldownKeepsAddonPoolDesired(t *testing.T) {
 	defer cleanup()
 	manager := NewManager(testutils.TestLogger(t), server.EAC)
 
-	reconcileInCooldown := func(name string, version entity.Id) *compute_v1alpha.SandboxPool {
+	reconcileInCooldown := func(name string, version entity.Id, desired int64) *compute_v1alpha.SandboxPool {
 		t.Helper()
 		pool := &compute_v1alpha.SandboxPool{
-			DesiredInstances:      1,
+			DesiredInstances:      desired,
 			ConsecutiveCrashCount: 1,
 			CooldownUntil:         time.Now().Add(time.Minute),
 			SandboxSpec:           compute_v1alpha.SandboxSpec{Version: version},
@@ -1516,12 +1514,16 @@ func TestCooldownKeepsAddonPoolDesired(t *testing.T) {
 		return pool
 	}
 
-	assert.Equal(t, int64(1), reconcileInCooldown("addon", "").DesiredInstances,
+	assert.Equal(t, int64(1), reconcileInCooldown("addon", "", 1).DesiredInstances,
 		"an addon pool keeps its desired count through cooldown")
-	assert.Equal(t, int64(0), reconcileInCooldown("orphaned", "ver-1").DesiredInstances,
+	assert.Equal(t, int64(0), reconcileInCooldown("rotated-out", "", 0).DesiredInstances,
+		"an addon pool scaled to zero on purpose stays there")
+	assert.Equal(t, int64(0), reconcileInCooldown("orphaned", "ver-1", 1).DesiredInstances,
 		"an app pool no version references still scales to zero")
 }
 
+// TestManagerDecommissionedPool_NoCrashDetection verifies that DEAD sandboxes
+// in a decommissioned pool (desired=0, no references) don't trigger crash detection.
 func TestManagerDecommissionedPool_NoCrashDetection(t *testing.T) {
 	ctx := context.Background()
 	log := testutils.TestLogger(t)
