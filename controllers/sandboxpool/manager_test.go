@@ -1917,7 +1917,7 @@ func TestManagerLongStartupFailureBackoff(t *testing.T) {
 		reconcilePool(t, ctx, server, manager, pool)
 		updated := getPool(t, ctx, server, id)
 		assert.Equal(t, streak, updated.ConsecutiveCrashCount)
-		assert.Equal(t, diedAt, updated.LastCrashTime, "watermark must use the counted event, not reconciliation time")
+		assert.WithinDuration(t, diedAt, updated.LastCrashTime, 0, "watermark must use the counted event, not reconciliation time")
 		assert.WithinDuration(t, before.Add(backoffDuration(streak)), updated.CooldownUntil, 2*time.Second)
 		assert.Equal(t, int64(0), updated.CurrentInstances)
 		assert.Len(t, listSandboxesForPool(t, ctx, server, pool), int(streak), "no replacement during cooldown")
