@@ -3767,12 +3767,12 @@ func TestResyncWakesParkedWaiter(t *testing.T) {
 // end of the rounds without the process dying is the pass condition. Requires an
 // etcd-backed entity store, so run it inside the dev container:
 //
-//	./hack/dev-exec go test -run TestRequestPoolCapacityRetryRaceNoDoubleUnlock ./components/activator
+//	./hack/dev-exec go test -race -run TestRequestPoolCapacityRetryRaceNoDoubleUnlock ./components/activator
 //
-// Deliberately without -race: the increment path has a separate, pre-existing
-// data race (MIR-1308) that the detector trips on and that would drown out this
-// test's signal. The double-unlock is a fatal throw, so it surfaces without the
-// detector anyway.
+// The double-unlock is a fatal throw, so it surfaces without the detector.
+// Under -race the test also guards MIR-1308: callers read the returned pool
+// without a.mu, as the activation path does when it logs DesiredInstances, so
+// concurrent increments must never write a cached pool in place.
 func TestRequestPoolCapacityRetryRaceNoDoubleUnlock(t *testing.T) {
 	ctx := context.Background()
 
@@ -3830,7 +3830,10 @@ func TestRequestPoolCapacityRetryRaceNoDoubleUnlock(t *testing.T) {
 		for range numGoroutines {
 			go func() {
 				<-barrier
-				_, err := activator.requestPoolCapacity(ctx, testVer, "web")
+				pool, err := activator.requestPoolCapacity(ctx, testVer, "web")
+				if err == nil && pool.DesiredInstances < 0 {
+					t.Errorf("returned pool has negative DesiredInstances=%d", pool.DesiredInstances)
+				}
 				done <- err
 			}()
 		}

@@ -281,6 +281,7 @@ The deploy action exposes the preview URL as a step output, so a follow-up step 
 - **Shared backing services by default** — addons are shared unless you set `clone = true`, and only PostgreSQL can be cloned. Service URLs you set by hand are always shared; override them per preview with `-e`.
 - **No deployment history** — `miren app history`, `miren rollback`, and the deployment lock all ignore ephemeral deploys.
 - **10 per app** — older versions are evicted by expiry as new ones arrive.
+- **The app needs a route with a hostname** — a preview is served only at `<label>.<route-host>`, so for an app without one (including an app that is only the default route), the deploy prints no URL and suggests setting a route.
 - **DNS must cover the subdomains** — without a wildcard CNAME (or per-label records) pointing at your cluster, the URL won't resolve.
 
 :::warning[Replace disk-backed previews]

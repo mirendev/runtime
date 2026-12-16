@@ -308,6 +308,7 @@ func (s *RubyStack) GenerateLLB(ctx context.Context, dir string, opts BuildOptio
 		base = base.Run(
 			llb.Shlex(`sh -c 'bundle exec rake -T | grep -q "rake assets:precompile" && bundle exec rake assets:precompile || echo "no assets:precompile"'`),
 			llb.AddEnv("SECRET_KEY_BASE_DUMMY", "1"),
+			envSecrets(opts),
 			llb.WithCustomName("[phase] Precompiling assets"),
 		).State
 	}

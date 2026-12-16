@@ -55,6 +55,11 @@ func TestEphemeralDeploy(t *testing.T) {
 		"--ephemeral", "feat-preview", "--ttl", "1h")
 	r.RequireContains(t, "Ephemeral version")
 	r.RequireContains(t, "feat-preview")
+	r.RequireContains(t, "URL:   https://feat-preview."+baseHost)
+	// The active version's access info names URLs that don't serve the preview.
+	if r.OutputContains("Your app is") {
+		t.Errorf("ephemeral deploy printed the active version's access info:\n%s", r.Stdout)
+	}
 
 	// Verify the active version did NOT change
 	currentVersion := getEphemeralAppVersion(t, m, name)
