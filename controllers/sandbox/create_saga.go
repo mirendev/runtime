@@ -133,6 +133,8 @@ func patchNetwork(ctx context.Context, in patchNetworkIn) (patchNetworkOut, erro
 
 	var networkAttrs []any
 	networkAttrs = append(networkAttrs, entity.Ref(entity.DBId, entity.Id(in.SandboxID)))
+	// First write to the sandbox; the pool's stale-PENDING timeout runs from boot_started_at.
+	networkAttrs = append(networkAttrs, entity.Time(compute.SandboxBootStartedAtId, time.Now()))
 
 	bridgeName := deps.networking.BridgeName()
 	for _, addrStr := range in.Addresses {

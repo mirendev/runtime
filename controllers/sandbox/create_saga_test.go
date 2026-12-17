@@ -618,6 +618,15 @@ func TestCreateSandboxSaga_HappyPath(t *testing.T) {
 	}
 	assert.True(t, runningOutcome, "reaching RUNNING must persist the startup outcome")
 
+	var bootStartedAt time.Time
+	for _, attr := range h.entities.patchCalls[0] {
+		if attr.ID == compute.SandboxBootStartedAtId {
+			bootStartedAt = attr.Value.Time()
+		}
+	}
+	assert.False(t, bootStartedAt.IsZero(),
+		"the saga's first patch must record boot_started_at so the stale-PENDING timeout skips queue time")
+
 	// No undo actions called
 	assert.Equal(t, 0, h.networking.releaseCalls)
 	assert.Equal(t, 0, h.runtime.cleanupContainerCalls)
