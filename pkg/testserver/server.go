@@ -179,6 +179,7 @@ func TestServer(t *testing.T) (*Server, error) {
 		StatusMon:       statusMon,
 		IPv4Routable:    testDeps.IPv4Routable,
 		ServicePrefixes: testDeps.ServicePrefixes,
+		NftTable:        testDeps.NftTable,
 		DisableLocalNet: false,
 		Resolver:        res,
 		SandboxMetrics:  sbMetrics,

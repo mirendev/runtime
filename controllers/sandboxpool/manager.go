@@ -127,7 +127,11 @@ func (m *Manager) Reconcile(ctx context.Context, pool *compute_v1alpha.SandboxPo
 			targetDesired = max(1, min(pool.DesiredInstances, actual+1))
 		}
 
-		if pool.DesiredInstances != targetDesired {
+		// Addon pools have no version and are never referenced. The addon owns
+		// their desired count, including a deliberate 0 during valkey rotation.
+		isAddon := pool.SandboxSpec.Version == ""
+
+		if !isAddon && pool.DesiredInstances != targetDesired {
 			m.log.Info("resetting DesiredInstances during cooldown",
 				"pool", pool.ID,
 				"old", pool.DesiredInstances,
