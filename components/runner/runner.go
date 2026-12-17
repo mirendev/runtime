@@ -106,6 +106,9 @@ type RunnerDeps struct {
 	IPv4Routable    netip.Prefix
 	ServicePrefixes []netip.Prefix
 	DisableLocalNet bool
+	// NftTable names the nft table the service controller owns; empty means
+	// the production default. Tests that run in parallel set one each.
+	NftTable string
 
 	// Resolver
 	Resolver netresolve.Resolver
@@ -1085,6 +1088,7 @@ func (r *SandboxHost) SetupControllers(
 		IPv4Routable:    r.deps.IPv4Routable,
 		ServicePrefixes: r.deps.ServicePrefixes,
 		DisableLocalNet: r.deps.DisableLocalNet,
+		Table:           r.deps.NftTable,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("failed to create service controller: %w", err)
