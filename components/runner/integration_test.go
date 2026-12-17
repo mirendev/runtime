@@ -99,6 +99,7 @@ func TestRunnerCoordinatorIntegration(t *testing.T) {
 		StatusMon:       testDeps.StatusMon,
 		IPv4Routable:    testDeps.IPv4Routable,
 		ServicePrefixes: testDeps.ServicePrefixes,
+		NftTable:        testDeps.NftTable,
 		DisableLocalNet: false,
 		Resolver:        res,
 		SandboxMetrics:  sbMetrics,

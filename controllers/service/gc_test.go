@@ -436,3 +436,55 @@ func TestServicePeriodic(t *testing.T) {
 		r.True(nftChains(t, ctx, sc).Contains(foreign), "GC must not delete chains outside managed prefixes")
 	})
 }
+
+// Parallel test packages share one network namespace. Each runner's GC deletes
+// whatever in its table its own entity store doesn't claim, and it runs as soon
+// as the controller starts, so a second runner coming up used to delete the
+// first one's service routes (MIR-2304). Each test now owns its own table.
+func TestServicePeriodicLeavesAnotherControllersTableAlone(t *testing.T) {
+	r := require.New(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	depsA, cleanupA := testutils.NewTestDeps()
+	defer cleanupA()
+	depsB, cleanupB := testutils.NewTestDeps()
+	defer cleanupB()
+	r.NotEqual(depsA.NftTable, depsB.NftTable)
+
+	scA, err := newServiceController(depsA)
+	r.NoError(err)
+	r.NoError(scA.Init(ctx))
+
+	svcID := entity.Id(idgen.GenNS("svc"))
+	svcIP := "10.99.13.41"
+	svc := &network_v1alpha.Service{
+		ID:    svcID,
+		Ip:    []string{svcIP},
+		Match: types.Labels{types.Label{Key: "app", Value: "gc-isolation"}},
+		Port:  []network_v1alpha.Port{{Name: "pg", Port: 5432}},
+	}
+	putService(t, ctx, depsA.EAC, svc)
+	putEndpoints(t, ctx, depsA.EAC, &network_v1alpha.Endpoints{
+		ID:       entity.Id("endpoints-" + svcID.String()),
+		Service:  svcID,
+		Endpoint: []network_v1alpha.Endpoint{{Ip: "10.8.99.41", Port: 5432}},
+	})
+	r.NoError(scA.Create(ctx, svc, &entity.Meta{Entity: entity.New(svc.Encode), Revision: 1}))
+
+	chain := scA.serviceChain(netip.MustParseAddr(svcIP), 5432, "tcp")
+	elemKey := canonicalKey([]string{svcIP, "tcp", "5432"})
+	rulesBefore := nftRuleCount(t, ctx, scA, chain)
+	r.Greater(rulesBefore, 2, "service chain should carry its endpoint vmap")
+
+	// A second runner starting up: Init, then the immediate first GC pass,
+	// against an entity store that has never heard of A's service.
+	scB, err := newServiceController(depsB)
+	r.NoError(err)
+	r.NoError(scB.Init(ctx))
+	r.NoError(scB.Periodic(ctx))
+
+	r.True(nftChains(t, ctx, scA).Contains(chain), "B's GC must not delete A's service chain")
+	r.True(nftMapElementKeys(t, ctx, scA, mapServiceIP4s).Contains(elemKey), "B's GC must not delete A's map element")
+	r.Equal(rulesBefore, nftRuleCount(t, ctx, scA, chain), "A's service chain body should be untouched")
+}
