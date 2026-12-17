@@ -23,7 +23,7 @@ import (
 	"miren.dev/runtime/pkg/entity"
 )
 
-// tableName is the single nft table this controller owns.
+// tableName is the nft table a controller owns unless its deps name another.
 const tableName = "miren"
 
 // Static chain names. These belong to the controller's "infrastructure" — the
@@ -53,6 +53,12 @@ type ServiceControllerDeps struct {
 	IPv4Routable    netip.Prefix
 	ServicePrefixes []netip.Prefix
 	DisableLocalNet bool
+
+	// Table is the nft table this controller owns; empty means "miren". GC
+	// deletes anything in the table its own entity store doesn't claim, so two
+	// controllers sharing a network namespace (parallel test packages) each
+	// need a table of their own or they delete each other's services.
+	Table string
 }
 
 type ServiceController struct {
@@ -86,7 +92,12 @@ func NewServiceController(cfg ServiceControllerDeps) (*ServiceController, error)
 		return nil, fmt.Errorf("service: IPv4Routable must be a valid prefix")
 	}
 
-	nft, err := knftables.New(knftables.InetFamily, tableName)
+	table := cfg.Table
+	if table == "" {
+		table = tableName
+	}
+
+	nft, err := knftables.New(knftables.InetFamily, table)
 	if err != nil {
 		return nil, fmt.Errorf("service: nft init: %w", err)
 	}

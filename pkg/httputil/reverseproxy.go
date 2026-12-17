@@ -142,7 +142,8 @@ type ProxyStats struct {
 	ContentLength int64
 }
 
-// ProxyCallback is called after the response is complete with tracking data
+// ProxyCallback receives a proxied request's tracking data.
+// See [ReverseProxy.Callback].
 type ProxyCallback func(stats ProxyStats)
 
 // ReverseProxy is an HTTP Handler that takes an incoming request and
@@ -263,6 +264,9 @@ type ReverseProxy struct {
 	// Callback is an optional function that is called after the response
 	// is complete with tracking data including status code, bytes written,
 	// and duration.
+	//
+	// A protocol switch is reported as soon as the 101 is sent, so its
+	// Duration and ResponseBytes do not cover the tunnel that follows.
 	Callback ProxyCallback
 }
 
@@ -397,14 +401,7 @@ func (p *ReverseProxy) modifyResponse(rw http.ResponseWriter, res *http.Response
 }
 
 func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
-	var startTime time.Time
-	var enableTracking bool
-
-	// Set up tracking if callback is configured
-	if p.Callback != nil {
-		startTime = time.Now()
-		enableTracking = true
-	}
+	startTime := time.Now()
 
 	transport := p.Transport
 	if transport == nil {
@@ -544,7 +541,9 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		if !p.modifyResponse(rw, res, outreq) {
 			return
 		}
-		p.handleUpgradeResponse(rw, outreq, res)
+		p.handleUpgradeResponse(rw, outreq, res, func() {
+			p.reportStats(req, startTime, res.StatusCode, 0)
+		})
 		return
 	}
 
@@ -583,37 +582,7 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	}
 	res.Body.Close() // close now, instead of defer, to populate res.Trailer
 
-	// Call tracking callback if configured
-	if enableTracking {
-		// Extract source IP
-		remoteAddr := req.Header.Get("X-Forwarded-For")
-		if remoteAddr == "" {
-			remoteAddr = req.RemoteAddr
-			if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
-				remoteAddr = host
-			}
-		} else {
-			if idx := strings.Index(remoteAddr, ","); idx > 0 {
-				remoteAddr = strings.TrimSpace(remoteAddr[:idx])
-			}
-		}
-
-		contentLength := max(0, req.ContentLength)
-
-		stats := ProxyStats{
-			StartTime:     startTime,
-			Duration:      time.Since(startTime),
-			StatusCode:    res.StatusCode,
-			ResponseBytes: responseBytes,
-			RequestMethod: req.Method,
-			RequestPath:   req.URL.Path,
-			RequestQuery:  req.URL.RawQuery,
-			RequestHost:   req.Host,
-			RemoteAddr:    remoteAddr,
-			ContentLength: contentLength,
-		}
-		p.Callback(stats)
-	}
+	p.reportStats(req, startTime, res.StatusCode, responseBytes)
 
 	if len(res.Trailer) > 0 {
 		// Force chunking if we saw a response trailer.
@@ -633,6 +602,38 @@ func (p *ReverseProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 			rw.Header().Add(k, v)
 		}
 	}
+}
+
+// reportStats passes a request's tracking data to the Callback, if any.
+func (p *ReverseProxy) reportStats(req *http.Request, startTime time.Time, statusCode int, responseBytes int64) {
+	if p.Callback == nil {
+		return
+	}
+
+	remoteAddr := req.Header.Get("X-Forwarded-For")
+	if remoteAddr == "" {
+		remoteAddr = req.RemoteAddr
+		if host, _, err := net.SplitHostPort(remoteAddr); err == nil {
+			remoteAddr = host
+		}
+	} else {
+		if idx := strings.Index(remoteAddr, ","); idx > 0 {
+			remoteAddr = strings.TrimSpace(remoteAddr[:idx])
+		}
+	}
+
+	p.Callback(ProxyStats{
+		StartTime:     startTime,
+		Duration:      time.Since(startTime),
+		StatusCode:    statusCode,
+		ResponseBytes: responseBytes,
+		RequestMethod: req.Method,
+		RequestPath:   req.URL.Path,
+		RequestQuery:  req.URL.RawQuery,
+		RequestHost:   req.Host,
+		RemoteAddr:    remoteAddr,
+		ContentLength: max(0, req.ContentLength),
+	})
 }
 
 var inOurTests bool // whether we're in our own tests
@@ -818,7 +819,10 @@ func upgradeType(h http.Header) string {
 	return h.Get("Upgrade")
 }
 
-func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, req *http.Request, res *http.Response) {
+// handleUpgradeResponse switches the client to the backend's protocol and tunnels
+// between them until either side closes. It calls switched once the client has
+// been sent the 101.
+func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, req *http.Request, res *http.Response, switched func()) {
 	reqUpType := upgradeType(req.Header)
 	resUpType := upgradeType(res.Header)
 	if !IsPrint(resUpType) { // We know reqUpType is ASCII, it's checked by the caller.
@@ -873,6 +877,8 @@ func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, req *http.R
 		p.getErrorHandler()(rw, req, fmt.Errorf("response flush: %v", err))
 		return
 	}
+	switched()
+
 	errc := make(chan error, 1)
 	spc := switchProtocolCopier{user: conn, backend: backConn}
 	go spc.copyToBackend(errc)

@@ -27,6 +27,7 @@ import (
 	"miren.dev/runtime/pkg/netdb"
 	"miren.dev/runtime/pkg/rpc"
 	"miren.dev/runtime/pkg/slogfmt"
+	"sigs.k8s.io/knftables"
 )
 
 // TestDeps holds all test dependencies explicitly for use in tests.
@@ -42,6 +43,12 @@ type TestDeps struct {
 	ServicePrefixes []netip.Prefix
 	NetServ         *network.ServiceManager
 	Resolver        netresolve.Resolver
+
+	// NftTable is the nft table this test's service controller owns. Packages
+	// run in parallel in one network namespace, and a controller's GC deletes
+	// whatever in its table its own entity store doesn't claim, so sharing the
+	// production table lets one test delete another's service routes.
+	NftTable string
 
 	// Paths
 	DataPath string
@@ -153,6 +160,10 @@ func NewTestDeps() (*TestDeps, func()) {
 		panic(err)
 	}
 
+	// The bridge name is already unique among the tests sharing this host, so
+	// it makes the table name unique too. nft names take no hyphens.
+	nftTable := "miren_" + iface
+
 	ts := time.Now()
 	namespace := fmt.Sprintf("miren-%d", ts.UnixNano())
 
@@ -231,6 +242,7 @@ func NewTestDeps() (*TestDeps, func()) {
 			netip.MustParsePrefix("10.10.0.0/16"),
 			netip.MustParsePrefix("fd47:cafe:d00d::/64"),
 		},
+		NftTable: nftTable,
 		NetServ:  netServ,
 		Resolver: resolver,
 
@@ -280,6 +292,7 @@ func NewTestDeps() (*TestDeps, func()) {
 		NukeNamespace(cc, namespace)
 
 		network.TeardownBridge(iface)
+		deleteNftTable(log, nftTable)
 
 		ndb.ReleaseInterface(iface)
 		mega.ReleaseSubnet(subnet.Prefix())
@@ -315,5 +328,21 @@ func (d *TestDeps) NewImageImporter() image.ImageImporter {
 	return image.ImageImporter{
 		CC:        d.CC,
 		Namespace: d.Namespace,
+	}
+}
+
+// deleteNftTable removes a test's nft table along with everything the service
+// controller put in it. Missing is fine: a test that never started a runner
+// never created one.
+func deleteNftTable(log *slog.Logger, table string) {
+	nft, err := knftables.New(knftables.InetFamily, table)
+	if err != nil {
+		log.Warn("failed to open test nft table for cleanup", "table", table, "error", err)
+		return
+	}
+	tx := nft.NewTransaction()
+	tx.Delete(&knftables.Table{})
+	if err := nft.Run(context.Background(), tx); err != nil && !knftables.IsNotFound(err) {
+		log.Warn("failed to delete test nft table", "table", table, "error", err)
 	}
 }

@@ -42,6 +42,7 @@ func newServiceController(d *testutils.TestDeps) (*ServiceController, error) {
 		IPv4Routable:    d.IPv4Routable,
 		ServicePrefixes: d.ServicePrefixes,
 		DisableLocalNet: false,
+		Table:           d.NftTable,
 	}
 	return NewServiceController(cfg)
 }
