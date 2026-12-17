@@ -34,10 +34,11 @@ const (
 // sandbox instances matches the desired number specified in the pool.
 // Implements controller.ReconcileControllerI[*compute_v1alpha.SandboxPool]
 type Manager struct {
-	log    *slog.Logger
-	eac    *entityserver_v1alpha.EntityAccessClient
-	ctx    context.Context
-	cancel context.CancelFunc
+	log     *slog.Logger
+	eac     *entityserver_v1alpha.EntityAccessClient
+	ctx     context.Context
+	cancel  context.CancelFunc
+	startup *startupOrder
 }
 
 // NewManager creates a new SandboxPoolManager
@@ -46,8 +47,9 @@ func NewManager(
 	eac *entityserver_v1alpha.EntityAccessClient,
 ) *Manager {
 	return &Manager{
-		log: log.With("module", "sandboxpool"),
-		eac: eac,
+		log:     log.With("module", "sandboxpool"),
+		eac:     eac,
+		startup: newStartupOrder(),
 	}
 }
 
@@ -169,6 +171,11 @@ func (m *Manager) Reconcile(ctx context.Context, pool *compute_v1alpha.SandboxPo
 			"desired", desired,
 			"max_size", concurrency.MaxPoolSize)
 		desired = concurrency.MaxPoolSize
+	}
+
+	// Hold a cold app pool while addons come up; resync retries it
+	if actual < desired && m.holdForAddons(ctx, pool, actual) {
+		return m.updatePoolStatus(ctx, pool, actual, ready, meta)
 	}
 
 	// Scale up if needed
