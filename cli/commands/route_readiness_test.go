@@ -96,6 +96,7 @@ func TestHostReadinessApp(t *testing.T) {
 		{appReading{Known: true, Deployed: true, Health: "crashed"}, readinessFail, "shop is crashed. Check its deployments and logs."},
 		{appReading{Known: true, Deployed: true, Health: "idle"}, readinessPass, "starts on the first request"},
 		{appReading{Known: true, Deployed: true, Health: "disabled"}, readinessFail, "miren app enable -a shop"},
+		{appReading{Known: true, Health: "disabled"}, readinessFail, "miren app enable -a shop"},
 	} {
 		step := appReadiness("shop", tc.reading)
 		require.Equal(t, tc.state, step.State, tc.reading)

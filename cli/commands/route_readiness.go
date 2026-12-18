@@ -249,7 +249,9 @@ func readAppHealth(ctx *Context, app string) appReading {
 	}
 	st := res.Status()
 	if st.ActiveVersion() == "" {
-		return appReading{Known: true}
+		// Health still matters here: an app disabled before its first deploy
+		// reports disabled, and deploying alone won't make it serve.
+		return appReading{Known: true, Health: st.Health()}
 	}
 	if st.Health() == "" || st.Health() == "unknown" {
 		return appReading{}
@@ -352,6 +354,9 @@ func appReadiness(app string, reading appReading) readinessStep {
 	case !reading.Known:
 		step.State = readinessWaiting
 		step.Detail = fmt.Sprintf("%s has not reported its health yet. Check again once it has.", app)
+	case reading.Health == "disabled":
+		step.State = readinessFail
+		step.Detail = fmt.Sprintf("%s is disabled, so nothing serves requests. Run 'miren app enable -a %s' to start it again.", app, app)
 	case !reading.Deployed:
 		step.State = readinessFail
 		step.Detail = fmt.Sprintf("%s has no active version. Deploy it with 'miren deploy'.", app)
@@ -363,9 +368,6 @@ func appReadiness(app string, reading appReading) readinessStep {
 		// zero reports starting. So the first request starts it.
 		step.State = readinessPass
 		step.Detail = fmt.Sprintf("%s is idle and starts on the first request.", app)
-	case reading.Health == "disabled":
-		step.State = readinessFail
-		step.Detail = fmt.Sprintf("%s is disabled, so nothing serves requests. Run 'miren app enable -a %s' to start it again.", app, app)
 	case reading.Health == "starting":
 		step.State = readinessWaiting
 		step.Detail = fmt.Sprintf("%s is starting.", app)
