@@ -147,7 +147,7 @@ It finds the route that serves the hostname, including a wildcard route, and wal
 2. **Name claimed**: a name under `miren.app` or `run.garden` has to be claimed in Miren Cloud and assigned to the cluster. Custom domains skip this step.
 3. **DNS resolving**: the name resolves to public addresses. A newly assigned Miren name usually resolves within a few minutes. A DNS change for your own domain can take up to an hour to reach everyone.
 4. **TLS certificate**: the cluster serves a valid certificate for the name. It requests one once DNS points at it, which usually takes a minute or two.
-5. **App healthy**: the app has an active version that is running, or idle and ready to start on the first request. An app with fixed scaling at 0 instances serves nothing, so it fails this step.
+5. **App healthy**: the app has an active version that is running, or idle and ready to start on the first request. A disabled app fails this step until you start it again with `miren app enable`.
 
 DNS and TLS are checked from your machine, so a DNS change can show up here before it has reached everyone. Add `--format json` to script it.
 

@@ -235,10 +235,6 @@ type appReading struct {
 	// Deployed is false when the app has no active version.
 	Deployed bool
 	Health   string
-	// ScalingMode is "auto" or "fixed", read only for an idle app: an idle
-	// auto-scaled app starts on the next request, an idle fixed one never
-	// does. Empty when it could not be read.
-	ScalingMode string
 }
 
 func readAppHealth(ctx *Context, app string) appReading {
@@ -258,31 +254,7 @@ func readAppHealth(ctx *Context, app string) appReading {
 	if st.Health() == "" || st.Health() == "unknown" {
 		return appReading{}
 	}
-	reading := appReading{Known: true, Deployed: true, Health: st.Health()}
-	if reading.Health == "idle" {
-		reading.ScalingMode, _ = appScalingMode(ctx, app)
-	}
-	return reading
-}
-
-// appScalingMode reads an app's scaling mode, "auto" or "fixed", from the
-// app list: AppInfo's status does not carry it.
-func appScalingMode(ctx *Context, app string) (string, bool) {
-	cl, err := ctx.RPCClient("dev.miren.runtime/app")
-	if err != nil {
-		return "", false
-	}
-	defer cl.Close()
-	res, err := app_v1alpha.NewCrudClient(cl).List(ctx)
-	if err != nil {
-		return "", false
-	}
-	for _, a := range res.Apps() {
-		if a.Name() == app {
-			return a.ScalingMode(), a.ScalingMode() != ""
-		}
-	}
-	return "", false
+	return appReading{Known: true, Deployed: true, Health: st.Health()}
 }
 
 // hostReadiness walks the chain for one exact hostname routed to app.
@@ -386,17 +358,14 @@ func appReadiness(app string, reading appReading) readinessStep {
 	case reading.Health == "healthy" || reading.Health == "ready":
 		step.State = readinessPass
 		step.Detail = fmt.Sprintf("%s is %s.", app, reading.Health)
-	case reading.Health == "idle" && reading.ScalingMode == "auto":
+	case reading.Health == "idle":
+		// Only an app that can scale to zero reports idle; a fixed one at
+		// zero reports starting. So the first request starts it.
 		step.State = readinessPass
 		step.Detail = fmt.Sprintf("%s is idle and starts on the first request.", app)
-	case reading.Health == "idle" && reading.ScalingMode == "fixed":
+	case reading.Health == "disabled":
 		step.State = readinessFail
-		step.Detail = fmt.Sprintf("%s has fixed scaling at 0 instances, so nothing serves requests. Give it at least one instance.", app)
-	case reading.Health == "idle":
-		// Without the mode, an idle app might be held at zero: don't call
-		// it live.
-		step.State = readinessWaiting
-		step.Detail = fmt.Sprintf("%s is idle. Whether a request starts it depends on its scaling mode, which its cluster does not report yet.", app)
+		step.Detail = fmt.Sprintf("%s is disabled, so nothing serves requests. Start it again with 'miren app enable'.", app)
 	case reading.Health == "starting":
 		step.State = readinessWaiting
 		step.Detail = fmt.Sprintf("%s is starting.", app)

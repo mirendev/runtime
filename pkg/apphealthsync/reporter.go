@@ -174,7 +174,7 @@ func (r *Reporter) sample(ctx context.Context, link Link) error {
 	for start := 0; start < len(apps); start += maxBatch {
 		batch := SampleBatch{ObservedAt: observed, Apps: make([]Sample, 0, min(maxBatch, len(apps)-start))}
 		for _, app := range apps[start:min(start+maxBatch, len(apps))] {
-			batch.Apps = append(batch.Apps, Sample{Name: app.Name, Health: app.Health, ReadyInstances: app.ReadyInstances, DesiredInstances: app.DesiredInstances, ScalingMode: app.ScalingMode})
+			batch.Apps = append(batch.Apps, Sample{Name: app.Name, Health: app.Health, ReadyInstances: app.ReadyInstances, DesiredInstances: app.DesiredInstances})
 		}
 		if err := link.SendMessageBlocking(ctx, TypeSamples, batch); err != nil {
 			r.log.Debug("failed to queue app health sample", "error", err)

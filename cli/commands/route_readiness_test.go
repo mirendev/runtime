@@ -61,7 +61,7 @@ func TestHostReadinessCustomDomainNotResolving(t *testing.T) {
 
 func TestHostReadinessCertificatePending(t *testing.T) {
 	probe := hostProbe{Addresses: []string{"203.0.113.7"}, CNAME: "c1.miren.cloud", HTTPS: []tlsProbe{{Address: "203.0.113.7", Reachable: true, MirenFallback: true}}}
-	steps := hostReadiness("shop.miren.app", "shop", probe, appReading{Known: true, Deployed: true, Health: "idle", ScalingMode: "auto"}, readinessNow)
+	steps := hostReadiness("shop.miren.app", "shop", probe, appReading{Known: true, Deployed: true, Health: "idle"}, readinessNow)
 	require.Equal(t, map[string]readinessState{
 		"route": readinessPass, "claim": readinessPass, "dns": readinessPass, "tls": readinessFail, "app": readinessPass,
 	}, stepStates(steps))
@@ -94,9 +94,8 @@ func TestHostReadinessApp(t *testing.T) {
 		{appReading{Known: true, Deployed: true, Health: "healthy"}, readinessPass, "shop is healthy."},
 		{appReading{Known: true, Deployed: true, Health: "starting"}, readinessWaiting, "shop is starting."},
 		{appReading{Known: true, Deployed: true, Health: "crashed"}, readinessFail, "shop is crashed. Check its deployments and logs."},
-		{appReading{Known: true, Deployed: true, Health: "idle", ScalingMode: "auto"}, readinessPass, "starts on the first request"},
-		{appReading{Known: true, Deployed: true, Health: "idle", ScalingMode: "fixed"}, readinessFail, "fixed scaling at 0 instances"},
-		{appReading{Known: true, Deployed: true, Health: "idle"}, readinessWaiting, "depends on its scaling mode"},
+		{appReading{Known: true, Deployed: true, Health: "idle"}, readinessPass, "starts on the first request"},
+		{appReading{Known: true, Deployed: true, Health: "disabled"}, readinessFail, "miren app enable"},
 	} {
 		step := appReadiness("shop", tc.reading)
 		require.Equal(t, tc.state, step.State, tc.reading)
