@@ -365,7 +365,7 @@ func appReadiness(app string, reading appReading) readinessStep {
 		step.Detail = fmt.Sprintf("%s is idle and starts on the first request.", app)
 	case reading.Health == "disabled":
 		step.State = readinessFail
-		step.Detail = fmt.Sprintf("%s is disabled, so nothing serves requests. Start it again with 'miren app enable'.", app)
+		step.Detail = fmt.Sprintf("%s is disabled, so nothing serves requests. Run 'miren app enable -a %s' to start it again.", app, app)
 	case reading.Health == "starting":
 		step.State = readinessWaiting
 		step.Detail = fmt.Sprintf("%s is starting.", app)
