@@ -398,50 +398,71 @@ const runSettleTimeout = 15 * time.Second
 // A *failure* to read the run is different from a run with no code: the task's
 // outcome is unknown, and exiting 0 would tell a script it succeeded.
 func reportRunExit(ctx *Context, runs *app_v1alpha.RunsClient, runID string) error {
-	code, ok, err := awaitRunExit(ctx, runs, runID)
+	code, status, err := awaitRunExit(ctx, runs, runID)
 	if err != nil {
 		return err
 	}
-	if ok {
-		ctx.SetExitCode(code)
+	if status != "" {
+		return runWithoutExitCodeError(runID, status)
 	}
+	ctx.SetExitCode(code)
 	return nil
 }
 
-// awaitRunExit waits for a finishing run to record its exit code, reporting
-// whether it had one.
-func awaitRunExit(ctx *Context, runs *app_v1alpha.RunsClient, runID string) (int, bool, error) {
+// runWithoutExitCodeError fails the command for a run that ended without its
+// command exiting: it never started, or the platform stopped it. There is no
+// code to pass on, but exiting 0 would tell a script the command succeeded.
+func runWithoutExitCodeError(runID, status string) error {
+	switch status {
+	case "failed":
+		return fmt.Errorf("run %s failed without its command reporting an exit code; it may never have started", runID)
+	case "timed_out":
+		return fmt.Errorf("run %s timed out and was stopped", runID)
+	case "canceled":
+		return fmt.Errorf("run %s was canceled", runID)
+	case "skipped":
+		return fmt.Errorf("run %s was skipped and never started", runID)
+	default:
+		return fmt.Errorf("run %s had not recorded an outcome when its terminal closed (status %s); check `miren run list`", runID, status)
+	}
+}
+
+// awaitRunExit waits for a finishing run to record its exit code. If the run
+// has none, it returns the status the run was left in instead; status is empty
+// whenever code is meaningful.
+func awaitRunExit(ctx *Context, runs *app_v1alpha.RunsClient, runID string) (code int, status string, err error) {
 	deadline := time.Now().Add(runSettleTimeout)
 
 	var lastErr error
+	lastStatus := "unknown"
 	for {
 		got, err := runs.GetRun(ctx, runID)
 		if err != nil {
 			lastErr = err
 		} else if info := got.Run(); info != nil {
 			if info.HasExitCode() {
-				return int(info.ExitCode()), true, nil
+				return int(info.ExitCode()), "", nil
 			}
 			// Terminal without a code: canceled and timed-out runs report the
 			// teardown's exit rather than the task's, so there is nothing
 			// honest to hand back to the shell.
 			if isTerminalRunStatus(info.Status()) {
-				return 0, false, nil
+				return 0, info.Status(), nil
 			}
 			lastErr = nil
+			lastStatus = info.Status()
 		}
 
 		if time.Now().After(deadline) {
 			if lastErr != nil {
-				return 0, false, fmt.Errorf("reading run %s to report its exit code: %w", runID, lastErr)
+				return 0, "", fmt.Errorf("reading run %s to report its exit code: %w", runID, lastErr)
 			}
 			// Still running after the container went away. Nothing to report,
 			// and inventing a 0 would be the lie this function exists to avoid.
-			ctx.Log.Warn("run had not recorded an outcome when its terminal closed", "run", runID)
-			return 0, false, nil
+			return 0, lastStatus, nil
 		}
 		if ctx.Err() != nil {
-			return 0, false, ctx.Err()
+			return 0, "", ctx.Err()
 		}
 		time.Sleep(runAttachPoll)
 	}
@@ -455,11 +476,11 @@ func awaitRunExit(ctx *Context, runs *app_v1alpha.RunsClient, runID string) (int
 // success from a truncated failure, without which the only safe response is to
 // run the command again -- wrong for anything that is not idempotent.
 func reportTruncatedRun(ctx *Context, runs *app_v1alpha.RunsClient, truncated runOutputTruncatedError) error {
-	code, ok, err := awaitRunExit(ctx, runs, truncated.runID)
+	code, status, err := awaitRunExit(ctx, runs, truncated.runID)
 	switch {
 	case err != nil:
 		truncated.outcome = "how it ended could not be read"
-	case ok:
+	case status == "":
 		truncated.outcome = fmt.Sprintf("it exited %d", code)
 	default:
 		truncated.outcome = "it ended without an exit code"

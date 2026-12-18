@@ -1,7 +1,10 @@
 package commands
 
 import (
+	"context"
 	"errors"
+	"io"
+	"log/slog"
 	"os/exec"
 	"reflect"
 	"strings"
@@ -9,7 +12,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
+	"miren.dev/runtime/api/app/app_v1alpha"
 	"miren.dev/runtime/pkg/rpc"
 	"miren.dev/runtime/pkg/ui"
 )
@@ -165,4 +170,57 @@ func TestRunOutputTruncatedError(t *testing.T) {
 	err = runOutputTruncatedError{runID: "run/x", cause: cause, outcome: "it exited 0"}
 	assert.Contains(t, err.Error(), "run run/x finished and it exited 0, but its output did not all reach this terminal")
 	assert.ErrorIs(t, err, cause)
+}
+
+// endedRun serves one run that has already reached status, with an exit code
+// only when code is set.
+type endedRun struct {
+	app_v1alpha.Runs
+	status string
+	code   *int32
+}
+
+func (e endedRun) GetRun(_ context.Context, state *app_v1alpha.RunsGetRun) error {
+	info := &app_v1alpha.RunInfo{}
+	info.SetId("run-1")
+	info.SetStatus(e.status)
+	if e.code != nil {
+		info.SetExitCode(*e.code)
+	}
+	state.Results().SetRun(info)
+	return nil
+}
+
+func TestReportRunExit(t *testing.T) {
+	code := func(n int32) *int32 { return &n }
+	for _, tt := range []struct {
+		name    string
+		run     endedRun
+		code    int
+		wantErr string
+	}{
+		{name: "succeeded", run: endedRun{status: "succeeded", code: code(0)}},
+		{name: "command failed", run: endedRun{status: "failed", code: code(3)}, code: 3},
+
+		// No exit code to pass on. Each has to be an error, or a script reads
+		// the command's 0 as success.
+		{name: "never started", run: endedRun{status: "failed"}, wantErr: "may never have started"},
+		{name: "timed out", run: endedRun{status: "timed_out"}, wantErr: "timed out"},
+		{name: "canceled", run: endedRun{status: "canceled"}, wantErr: "was canceled"},
+		{name: "skipped", run: endedRun{status: "skipped"}, wantErr: "was skipped"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runs := app_v1alpha.NewRunsClient(rpc.LocalClient(app_v1alpha.AdaptRuns(tt.run)))
+			ctx := &Context{Context: t.Context(), Log: slog.Default(), Stdout: io.Discard, Stderr: io.Discard}
+
+			err := reportRunExit(ctx, runs, "run-1")
+			if tt.wantErr != "" {
+				require.ErrorContains(t, err, tt.wantErr)
+				require.ErrorContains(t, err, "run-1")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tt.code, ctx.exitCode)
+		})
+	}
 }
