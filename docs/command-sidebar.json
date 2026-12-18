@@ -306,6 +306,7 @@
       "id": "command/route"
     },
     "items": [
+      "command/route-check",
       "command/route-delete",
       "command/route-down",
       "command/route-list",
