@@ -94,6 +94,8 @@ func TestHostReadinessApp(t *testing.T) {
 		{appReading{Known: true, Deployed: true, Health: "healthy"}, readinessPass, "shop is healthy."},
 		{appReading{Known: true, Deployed: true, Health: "starting"}, readinessWaiting, "shop is starting."},
 		{appReading{Known: true, Deployed: true, Health: "crashed"}, readinessFail, "shop is crashed. Check its deployments and logs."},
+		{appReading{Known: true, Deployed: true, Health: "idle"}, readinessPass, "starts on the first request"},
+		{appReading{Known: true, Deployed: true, Health: "idle", Fixed: true}, readinessFail, "fixed scaling at 0 instances"},
 	} {
 		step := appReadiness("shop", tc.reading)
 		require.Equal(t, tc.state, step.State, tc.reading)
@@ -218,4 +220,18 @@ func TestHostCheckerNoSuchHost(t *testing.T) {
 	probe := c.probe(t.Context(), "shop.example.com")
 	require.Equal(t, "no such host", probe.DNSError)
 	require.Empty(t, probe.Addresses)
+}
+
+func TestHostCheckerWrongName(t *testing.T) {
+	cert := selfSignedCert(t, "Test CA", "other.example.com")
+	roots := x509.NewCertPool()
+	roots.AddCert(cert.Leaf)
+
+	probe := probeLocalTLS(t, "shop.example.com", cert, roots)
+	require.Len(t, probe.HTTPS, 1)
+	require.True(t, probe.HTTPS[0].Reachable)
+	require.False(t, probe.HTTPS[0].Valid)
+	require.False(t, probe.HTTPS[0].MirenFallback)
+	require.Contains(t, probe.HTTPS[0].VerifyError, "other.example.com")
+	require.NotEmpty(t, probe.HTTPS[0].Issuer)
 }

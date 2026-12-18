@@ -32,11 +32,11 @@ func RouteCheck(ctx *Context, opts struct {
 	if err != nil {
 		return err
 	}
-	res, err := ingress_v1alpha.NewRoutesClient(client).Show(ctx, host, false)
+	route, err := lookupRouteForHost(ctx, ingress_v1alpha.NewRoutesClient(client), host)
 	if err != nil {
-		return fmt.Errorf("no route for %s: set one with 'miren route set %s -a <app>' (%w)", host, host, err)
+		return err
 	}
-	app := res.Route().App()
+	app := route.App()
 
 	probeCtx, cancel := context.WithTimeout(ctx, routeCheckLimit)
 	defer cancel()
@@ -63,4 +63,33 @@ func RouteCheck(ctx *Context, opts struct {
 	ctx.Printf("%s", renderReadinessSteps(steps, false))
 	ctx.Printf("\n%s\n", ui.NewHint("DNS and TLS are checked from this machine, so a recent DNS change may show here before it reaches everyone.").Render())
 	return nil
+}
+
+// lookupRouteForHost finds the route that serves host the way ingress does:
+// an exact route first, then a wildcard for its parent (see
+// ingress.Client.LookupWithWildcard). Routes.Show only matches exactly.
+func lookupRouteForHost(ctx *Context, routes *ingress_v1alpha.RoutesClient, host string) (*ingress_v1alpha.RouteInfo, error) {
+	res, err := routes.Show(ctx, host, false)
+	if err == nil {
+		return res.Route(), nil
+	}
+	if !isRouteNotFound(err) {
+		return nil, err
+	}
+	if idx := strings.Index(host, "."); idx > 0 {
+		wild, werr := routes.Show(ctx, "*"+host[idx:], false)
+		if werr == nil {
+			return wild.Route(), nil
+		}
+		if !isRouteNotFound(werr) {
+			return nil, werr
+		}
+	}
+	return nil, fmt.Errorf("no route serves %s: set one with 'miren route set %s -a <app>'", host, host)
+}
+
+// isRouteNotFound matches the not-found errors of the routes service and its
+// legacy fallback, which are plain errors rather than cond.ErrNotFound.
+func isRouteNotFound(err error) bool {
+	return strings.Contains(err.Error(), "route not found")
 }

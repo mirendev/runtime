@@ -76,9 +76,17 @@ func RouteSet(ctx *Context, opts RouteSetOptions) error {
 // unreachable address delays the command by seconds rather than hanging it.
 const routeSetCheckLimit = 8 * time.Second
 
+// routeSetChecksHost says whether `route set` probes the hostname. The probe
+// can take seconds, so only a person at a terminal pays for it; tests set it.
+var routeSetChecksHost = ui.IsInteractive
+
 // printRouteNextSteps says what is still missing before host serves app. The
 // route is set either way, so a check that cannot finish only says so.
 func printRouteNextSteps(ctx *Context, host, app string) {
+	if !strings.HasPrefix(host, "*.") && !routeSetChecksHost() {
+		ctx.Printf("%s\n", ui.NewHint(fmt.Sprintf("See what's left before it goes live with 'miren route check %s'.", host)).Render())
+		return
+	}
 	if strings.HasPrefix(host, "*.") {
 		ctx.Printf("\n%s\n", ui.NewHint(fmt.Sprintf(
 			"Each name under %s needs DNS pointing at your cluster, such as a wildcard CNAME. The cluster requests a certificate per name, usually within a minute or two of its first visit. Check one with 'miren route check <name>'.",

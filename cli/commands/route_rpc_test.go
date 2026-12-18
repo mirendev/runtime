@@ -121,8 +121,19 @@ func testRouteCLI(t *testing.T, mode string) {
 	}
 	t.Cleanup(func() { probeHost = previousProbe })
 
+	previousChecks := routeSetChecksHost
+	t.Cleanup(func() { routeSetChecksHost = previousChecks })
+
+	// Unattended, route set points at route check instead of probing.
+	routeSetChecksHost = func() bool { return false }
 	set := ok(RouteSet, "shop.example", "shop", "--service", "api")
 	require.Contains(t, set, "Route set: shop.example → shop (api)")
+	require.Contains(t, set, "miren route check shop.example")
+	require.NotContains(t, set, "What's left")
+	require.Zero(t, probed["shop.example"])
+
+	routeSetChecksHost = func() bool { return true }
+	set = ok(RouteSet, "shop.example", "shop", "--service", "api")
 	require.Contains(t, set, "What's left before shop.example is live:")
 	require.Contains(t, set, "Point a CNAME for it at your cluster")
 	require.Contains(t, set, "miren route check shop.example")
@@ -132,9 +143,15 @@ func testRouteCLI(t *testing.T, mode string) {
 	require.Contains(t, checked, `"app": "shop"`)
 	require.Equal(t, 2, probed["shop.example"])
 	_, err = run(RouteCheck, "missing.example")
-	require.ErrorContains(t, err, "no route for missing.example")
+	require.ErrorContains(t, err, "no route serves missing.example")
 	_, err = run(RouteCheck, "*.example")
 	require.ErrorContains(t, err, "wildcard")
+
+	// A name served only by a wildcard route is checked against that route.
+	ok(RouteSet, "*.wild.example", "shop")
+	require.Contains(t, ok(RouteCheck, "app.wild.example", "--json"), `"app": "shop"`)
+	require.Equal(t, 1, probed["app.wild.example"])
+	ok(RouteRemove, "*.wild.example")
 	require.Contains(t, ok(RouteProtect, "shop.example", "--provider", "login", "--claim-header", " email : X-Email ", "--json"), `"provider_type": "oidc"`)
 	require.JSONEq(t, `{"route":"shop.example","waf_level":3}`, ok(RouteWaf, "shop.example", "--level", "3", "--json"))
 	require.JSONEq(t, `{"route":"shop.example","request_timeout":"2m30s"}`, ok(RouteTimeout, "shop.example", "2m30s", "--json"))

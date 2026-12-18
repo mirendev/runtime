@@ -169,48 +169,42 @@ func (c *hostChecker) probeTLS(ctx context.Context, host string, a netip.Addr) t
 		NetDialer: &net.Dialer{Timeout: probeDialLimit},
 		Config: &tls.Config{
 			ServerName: host,
-			// Verified below, so a bad certificate is reported rather than
-			// hidden behind a failed handshake.
-			InsecureSkipVerify: true, //nolint:gosec
-			MinVersion:         tls.VersionTLS12,
+			RootCAs:    c.roots,
+			Time:       c.now,
+			MinVersion: tls.VersionTLS12,
 		},
 	}
 	conn, err := dialer.DialContext(ctx, "tcp", net.JoinHostPort(a.String(), strconv.Itoa(c.httpsPort)))
-	if err != nil {
-		out.Error = err.Error()
+	if err == nil {
+		defer conn.Close() //nolint:errcheck
+		out.Reachable = true
+		out.Valid = true
+		if certs := conn.(*tls.Conn).ConnectionState().PeerCertificates; len(certs) > 0 {
+			c.describeLeaf(&out, certs[0])
+		}
 		return out
 	}
-	defer conn.Close() //nolint:errcheck
-	out.Reachable = true
 
-	state := conn.(*tls.Conn).ConnectionState()
-	if len(state.PeerCertificates) == 0 {
-		out.VerifyError = "no peer certificate"
+	// A certificate that fails verification still came back from the
+	// server: report what was wrong with it rather than a bare handshake
+	// error, so "not issued yet" and "someone else answers" stay distinct.
+	var invalid *tls.CertificateVerificationError
+	if errors.As(err, &invalid) && len(invalid.UnverifiedCertificates) > 0 {
+		out.Reachable = true
+		out.VerifyError = invalid.Err.Error()
+		c.describeLeaf(&out, invalid.UnverifiedCertificates[0])
 		return out
 	}
-	leaf := state.PeerCertificates[0]
-	now := c.now()
+	out.Error = err.Error()
+	return out
+}
+
+func (c *hostChecker) describeLeaf(out *tlsProbe, leaf *x509.Certificate) {
 	out.Issuer = leaf.Issuer.String()
 	out.NotAfter = leaf.NotAfter.UTC()
-	out.Expired = !now.Before(leaf.NotAfter)
+	out.Expired = !c.now().Before(leaf.NotAfter)
 	out.MirenFallback = slices.Contains(leaf.Subject.Organization, mirenFallbackOrg) &&
 		leaf.Issuer.String() == leaf.Subject.String()
-
-	intermediates := x509.NewCertPool()
-	for _, cert := range state.PeerCertificates[1:] {
-		intermediates.AddCert(cert)
-	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
-		DNSName:       host,
-		Roots:         c.roots,
-		Intermediates: intermediates,
-		CurrentTime:   now,
-	}); err != nil {
-		out.VerifyError = err.Error()
-	} else {
-		out.Valid = true
-	}
-	return out
 }
 
 func dnsLookupError(err error) string {
@@ -241,6 +235,9 @@ type appReading struct {
 	// Deployed is false when the app has no active version.
 	Deployed bool
 	Health   string
+	// Fixed is true for an app with fixed scaling, which an incoming request
+	// does not start when it is idle.
+	Fixed bool
 }
 
 func readAppHealth(ctx *Context, app string) appReading {
@@ -260,7 +257,37 @@ func readAppHealth(ctx *Context, app string) appReading {
 	if st.Health() == "" || st.Health() == "unknown" {
 		return appReading{}
 	}
-	return appReading{Known: true, Deployed: true, Health: st.Health()}
+	reading := appReading{Known: true, Deployed: true, Health: st.Health()}
+	if reading.Health == "idle" {
+		mode, ok := appScalingMode(ctx, app)
+		if !ok {
+			// Without the mode, an idle app might be a fixed one at zero
+			// instances, which serves nothing: don't call it live.
+			return appReading{}
+		}
+		reading.Fixed = mode == "fixed"
+	}
+	return reading
+}
+
+// appScalingMode reads an app's scaling mode, "auto" or "fixed", from the
+// app list: AppInfo's status does not carry it.
+func appScalingMode(ctx *Context, app string) (string, bool) {
+	cl, err := ctx.RPCClient("dev.miren.runtime/app")
+	if err != nil {
+		return "", false
+	}
+	defer cl.Close()
+	res, err := app_v1alpha.NewCrudClient(cl).List(ctx)
+	if err != nil {
+		return "", false
+	}
+	for _, a := range res.Apps() {
+		if a.Name() == app {
+			return a.ScalingMode(), a.ScalingMode() != ""
+		}
+	}
+	return "", false
 }
 
 // hostReadiness walks the chain for one exact hostname routed to app.
@@ -364,6 +391,9 @@ func appReadiness(app string, reading appReading) readinessStep {
 	case reading.Health == "healthy" || reading.Health == "ready":
 		step.State = readinessPass
 		step.Detail = fmt.Sprintf("%s is %s.", app, reading.Health)
+	case reading.Health == "idle" && reading.Fixed:
+		step.State = readinessFail
+		step.Detail = fmt.Sprintf("%s has fixed scaling at 0 instances, so nothing serves requests. Give it at least one instance.", app)
 	case reading.Health == "idle":
 		// Scaled to zero: the first request starts it.
 		step.State = readinessPass
@@ -399,9 +429,10 @@ func readinessMark(s readinessState) string {
 		return "–"
 	case readinessUnknown:
 		return "?"
-	default:
+	case readinessWaiting:
 		return "…"
 	}
+	return "…"
 }
 
 func renderReadinessSteps(steps []readinessStep, onlyOpen bool) string {
