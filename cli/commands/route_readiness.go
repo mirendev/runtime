@@ -235,9 +235,10 @@ type appReading struct {
 	// Deployed is false when the app has no active version.
 	Deployed bool
 	Health   string
-	// Fixed is true for an app with fixed scaling, which an incoming request
-	// does not start when it is idle.
-	Fixed bool
+	// ScalingMode is "auto" or "fixed", read only for an idle app: an idle
+	// auto-scaled app starts on the next request, an idle fixed one never
+	// does. Empty when it could not be read.
+	ScalingMode string
 }
 
 func readAppHealth(ctx *Context, app string) appReading {
@@ -259,13 +260,7 @@ func readAppHealth(ctx *Context, app string) appReading {
 	}
 	reading := appReading{Known: true, Deployed: true, Health: st.Health()}
 	if reading.Health == "idle" {
-		mode, ok := appScalingMode(ctx, app)
-		if !ok {
-			// Without the mode, an idle app might be a fixed one at zero
-			// instances, which serves nothing: don't call it live.
-			return appReading{}
-		}
-		reading.Fixed = mode == "fixed"
+		reading.ScalingMode, _ = appScalingMode(ctx, app)
 	}
 	return reading
 }
@@ -391,13 +386,17 @@ func appReadiness(app string, reading appReading) readinessStep {
 	case reading.Health == "healthy" || reading.Health == "ready":
 		step.State = readinessPass
 		step.Detail = fmt.Sprintf("%s is %s.", app, reading.Health)
-	case reading.Health == "idle" && reading.Fixed:
+	case reading.Health == "idle" && reading.ScalingMode == "auto":
+		step.State = readinessPass
+		step.Detail = fmt.Sprintf("%s is idle and starts on the first request.", app)
+	case reading.Health == "idle" && reading.ScalingMode == "fixed":
 		step.State = readinessFail
 		step.Detail = fmt.Sprintf("%s has fixed scaling at 0 instances, so nothing serves requests. Give it at least one instance.", app)
 	case reading.Health == "idle":
-		// Scaled to zero: the first request starts it.
-		step.State = readinessPass
-		step.Detail = fmt.Sprintf("%s is idle and starts on the first request.", app)
+		// Without the mode, an idle app might be held at zero: don't call
+		// it live.
+		step.State = readinessWaiting
+		step.Detail = fmt.Sprintf("%s is idle. Whether a request starts it depends on its scaling mode, which its cluster does not report yet.", app)
 	case reading.Health == "starting":
 		step.State = readinessWaiting
 		step.Detail = fmt.Sprintf("%s is starting.", app)

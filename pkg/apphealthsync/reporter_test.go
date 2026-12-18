@@ -328,3 +328,24 @@ func TestDerivationLogsOnlyFailureAndRecoveryTransitions(t *testing.T) {
 		require.Equal(t, 2, strings.Count(logs.String(), "level=WARN"))
 	})
 }
+
+// Cloud's route check tells an idle app that the next request starts from one
+// held at zero by its scaling mode, so the sample has to carry it.
+func TestSamplesCarryScalingMode(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		_, source, link, cancel := startSampler(t)
+		defer cancel()
+		source.set(
+			apphealth.State{Name: "web", Health: apphealth.Idle, Pooled: true, ScalingMode: "auto"},
+			apphealth.State{Name: "worker", Health: apphealth.Idle, Pooled: true, ScalingMode: "fixed"},
+		)
+		demand(t, link, "s1", 5, 20)
+		got := link.appsIn()
+		require.Equal(t, "auto", got["web"].ScalingMode)
+		require.Equal(t, "fixed", got["worker"].ScalingMode)
+
+		raw, err := json.Marshal(Sample{Name: "tasks", Health: apphealth.Ready})
+		require.NoError(t, err)
+		require.NotContains(t, string(raw), "scaling_mode", "an app without pools sends no mode")
+	})
+}

@@ -24,6 +24,11 @@ type Sample struct {
 
 	ReadyInstances   int32 `json:"ready_instances"`
 	DesiredInstances int32 `json:"desired_instances"`
+
+	// ScalingMode is "auto" or "fixed", and empty for an app without pools.
+	// It tells an idle app that the next request starts (auto) from one held
+	// at zero instances that nothing will start (fixed).
+	ScalingMode string `json:"scaling_mode,omitempty"`
 }
 
 // SampleBatch is one message's worth of samples.
