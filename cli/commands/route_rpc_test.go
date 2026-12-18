@@ -113,7 +113,28 @@ func testRouteCLI(t *testing.T, mode string) {
 		return out
 	}
 
-	require.Contains(t, ok(RouteSet, "shop.example", "shop", "--service", "api"), "Route set: shop.example → shop (api)")
+	probed := map[string]int{}
+	previousProbe := probeHost
+	probeHost = func(_ context.Context, host string) hostProbe {
+		probed[host]++
+		return hostProbe{Addresses: []string{}}
+	}
+	t.Cleanup(func() { probeHost = previousProbe })
+
+	set := ok(RouteSet, "shop.example", "shop", "--service", "api")
+	require.Contains(t, set, "Route set: shop.example → shop (api)")
+	require.Contains(t, set, "What's left before shop.example is live:")
+	require.Contains(t, set, "Point a CNAME for it at your cluster")
+	require.Contains(t, set, "miren route check shop.example")
+	require.NotContains(t, set, "The cluster routes", "steps already done are left out")
+	checked := ok(RouteCheck, "shop.example", "--json")
+	require.Contains(t, checked, `"live": false`)
+	require.Contains(t, checked, `"app": "shop"`)
+	require.Equal(t, 2, probed["shop.example"])
+	_, err = run(RouteCheck, "missing.example")
+	require.ErrorContains(t, err, "no route for missing.example")
+	_, err = run(RouteCheck, "*.example")
+	require.ErrorContains(t, err, "wildcard")
 	require.Contains(t, ok(RouteProtect, "shop.example", "--provider", "login", "--claim-header", " email : X-Email ", "--json"), `"provider_type": "oidc"`)
 	require.JSONEq(t, `{"route":"shop.example","waf_level":3}`, ok(RouteWaf, "shop.example", "--level", "3", "--json"))
 	require.JSONEq(t, `{"route":"shop.example","request_timeout":"2m30s"}`, ok(RouteTimeout, "shop.example", "2m30s", "--json"))

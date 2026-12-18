@@ -16,6 +16,7 @@ miren route [flags]
 
 ## Subcommands
 
+- [`miren route check`](./route-check.md) — Check what's left before a hostname goes live
 - [`miren route delete`](./route-delete.md) — Remove an HTTP route
 - [`miren route down`](./route-down.md) — Put an HTTP route into maintenance
 - [`miren route list`](./route-list.md) — List all HTTP routes
