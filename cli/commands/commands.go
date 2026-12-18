@@ -657,6 +657,12 @@ miren deployment create --format jsonl | jq -c 'select(.event == "build_step")'
 			Body: "miren route show example.com",
 		}),
 	))
+	d.Dispatch("route check", Infer("route check", "Check what's left before a hostname goes live", RouteCheck,
+		WithExample(mflags.Example{
+			Name: "Check a hostname's DNS, certificate, and app",
+			Body: "miren route check shop.example.com",
+		}),
+	))
 	d.Dispatch("route set-default", Infer("route set-default", "Set an app as the default route", RouteSetDefault,
 		WithExample(mflags.Example{
 			Name: "Set the default route",

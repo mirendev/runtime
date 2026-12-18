@@ -230,6 +230,7 @@ Complete reference for all `miren` CLI commands.
 | Command | Description |
 |---------|-------------|
 | [`miren route`](./command/route.md) | Manage HTTP routes |
+| [`miren route check`](./command/route-check.md) | Check what's left before a hostname goes live |
 | [`miren route delete`](./command/route-delete.md) | Remove an HTTP route |
 | [`miren route down`](./command/route-down.md) | Put an HTTP route into maintenance |
 | [`miren route list`](./command/route-list.md) | List all HTTP routes |

@@ -131,6 +131,26 @@ miren route set '*.yourdomain.com' myapp
 
 You don't have to do anything else for HTTPS — Miren provisions Let's Encrypt certificates as requests arrive. See [TLS Certificates](./tls.md) for the details.
 
+### Check a hostname
+
+At a terminal, `miren route set` ends by saying what's still missing for the hostname, if anything. In scripts and CI it skips the check and points you here instead. To see every step at any time, such as after changing DNS:
+
+<CliCommand context="client">
+```miren
+miren route check app.yourdomain.com
+```
+</CliCommand>
+
+It finds the route that serves the hostname, including a wildcard route, and walks it through each step a visitor depends on, in order:
+
+1. **Route set**: the cluster routes the hostname to an app.
+2. **Name claimed**: a name under `miren.app` or `run.garden` has to be claimed in Miren Cloud and assigned to the cluster. Custom domains skip this step.
+3. **DNS resolving**: the name resolves to public addresses. A newly assigned Miren name usually resolves within a few minutes. A DNS change for your own domain can take up to an hour to reach everyone.
+4. **TLS certificate**: the cluster serves a valid certificate for the name. It requests one once DNS points at it, which usually takes a minute or two.
+5. **App healthy**: the app has an active version that is running, or idle and ready to start on the first request. A disabled app fails this step until you start it again with `miren app enable`.
+
+DNS and TLS are checked from your machine, so a DNS change can show up here before it has reached everyone. Add `--format json` to script it.
+
 ### Request Timeouts
 
 Miren gives up on a proxied request once it has gone quiet for 60 seconds — nothing from your app, nothing to send. That covers most apps, but it cuts off patterns that are silent by design: long polling, an endpoint that waits on a slow job before writing its first byte, or a report that takes minutes to assemble.
