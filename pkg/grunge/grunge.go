@@ -281,6 +281,7 @@ func (n *Network) Start(ctx context.Context, eg *errgroup.Group) error {
 	}
 
 	n.lease = bn.Lease()
+	ipv4 := n.Lease().IPv4()
 
 	eg.Go(func() error {
 		defer cancel()
@@ -301,10 +302,12 @@ func (n *Network) Start(ctx context.Context, eg *errgroup.Group) error {
 
 		// Block waiting for all the goroutines to finish.
 		wg.Wait()
+		n.log.Info("sandbox network torn down", "ipv4", ipv4)
 
 		return err
 	})
 
+	n.log.Info("sandbox network up", "ipv4", ipv4)
 	return nil
 }
 

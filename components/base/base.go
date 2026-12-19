@@ -525,6 +525,14 @@ func (b *BaseComponent) monitorExit(ctx context.Context, exitCh <-chan container
 			return
 
 		case exitStatus := <-exitCh:
+			// Shutdown cancels ctx, which ends the Wait and arrives here as an
+			// exit with code 255, and Stop can close stopMonitor as the task
+			// exits. Neither is the process dying on its own.
+			if stopRequested(ctx, stopMonitor) {
+				b.Log.Debug(b.ComponentName + " exit monitor stopped")
+				return
+			}
+
 			b.Log.Warn(b.ComponentName+" process exited unexpectedly",
 				"exit_code", exitStatus.ExitCode(),
 				"exit_time", exitStatus.ExitTime(),
@@ -551,6 +559,17 @@ func (b *BaseComponent) monitorExit(ctx context.Context, exitCh <-chan container
 			}
 			exitCh = newExitCh
 		}
+	}
+}
+
+// stopRequested reports whether the monitor's owner is stopping the component,
+// either through Stop or by cancelling the context the monitor was started with.
+func stopRequested(ctx context.Context, stopMonitor <-chan struct{}) bool {
+	select {
+	case <-stopMonitor:
+		return true
+	default:
+		return ctx.Err() != nil
 	}
 }
 
